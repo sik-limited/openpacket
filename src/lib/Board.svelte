@@ -1,0 +1,1330 @@
+<script lang="ts">
+  import { m } from '#lib/paraglide/messages.js'
+  import {
+    transferGroupPage,
+    insertionAt,
+    verticalLane,
+    type GroupDrop
+  } from './domains/board/model/group-transfer'
+  import { BoardMotion } from './domains/board/model/board-motion'
+  import { onMount, tick, untrack } from 'svelte'
+  import { contextTrigger, type MenuAnchor } from './ui/context-trigger'
+  import { groupRegions, type ProjectRegions } from './domains/sequences/group-regions'
+  import { groupFrames, sameFrames, type GroupFrame } from './domains/board/model/group-frames'
+  import GroupLabels from './domains/board/ui/GroupLabels.svelte'
+  import BoardZoom from './domains/board/ui/BoardZoom.svelte'
+  import BoardTools, { type Arrangement, type StackAction } from './domains/board/ui/BoardTools.svelte'
+  import Preview, { type InlineEditing } from './Preview.svelte'
+  import { selectionPositions } from './domains/board/model/selection-layout'
+  import type { ApplyLayout } from './domains/board/model/elk-layout'
+  import { artboardSize, getPageFormat } from './page-format'
+  import type { Project, Card, Slide } from './types'
+  import { BoardThumbnails } from './domains/board/board-thumbnails'
+  import { groupEdges } from './domains/board/model/group-edges'
+  let {
+    project,
+    groupLayout,
+    railPreviewId,
+    selected,
+    selecting = $bindable(false),
+    selectedIds = $bindable([]),
+    select,
+    context,
+    slide,
+    inline,
+    onFilesDragOver,
+    onFilesDrop,
+    arrange,
+    position,
+    positions,
+    stackAction,
+    detach,
+    transfer,
+    switchGroup,
+    insertIntoGroup,
+    link
+  }: {
+    project: Project
+    groupLayout: ProjectRegions
+    railPreviewId?: string
+    selected: string
+    selecting?: boolean
+    selectedIds?: string[]
+    select: (id: string) => void
+    context: (anchor: MenuAnchor, id: string) => void
+    slide: Slide & Card & { presentationRevision?: number }
+    inline?: InlineEditing
+    onFilesDragOver?: (event: DragEvent) => void
+    onFilesDrop?: (event: DragEvent) => void
+    arrange: ApplyLayout
+    position: (id: string, x: number, y: number) => Promise<void>
+    positions: (items: { pageId: string; x: number; y: number }[], revision?: number) => Promise<void>
+    detach: (id: string, position: { x: number; y: number }) => Promise<void>
+    transfer: (drop: GroupDrop, draft: Project) => Promise<void>
+    switchGroup: (id: string) => void
+    stackAction: StackAction
+    insertIntoGroup: (args: { groupId: string | null; pageIds: string[]; index: number }) => Promise<void>
+    link: (a: string, b: string) => void
+  } = $props()
+  let canvas: HTMLCanvasElement, host: HTMLDivElement
+  let zoom = $state(1),
+    x = 0,
+    y = 0,
+    w = 0,
+    h = 0,
+    raf = 0,
+    alive = false
+  let flow = $state(true)
+  let showNames = $state(false)
+  let spaceHeld = false
+  const captionHeight = $derived(showNames ? Math.min(21, zoom * 88) : 0)
+  let focused = $state(untrack(() => project.type === 'resume')),
+    autoFit = true
+  let previewWidth = $state(0)
+  // Keep the latest local drop visible until its write settles, including through SSE echoes.
+  const pendingDrops = new Map<string, Card>()
+  let anchorId: string | undefined
+  export function stopSelecting() {
+    anchorId = undefined
+    selecting = false
+    selectedIds = []
+  }
+  function membersOf(id: string) {
+    return collapsedStacks.find((stack) => stack.pageIds.includes(id))?.pageIds ?? [id]
+  }
+  export function toggleSelection(id: string) {
+    if (!pageIds.has(id)) return
+    if (focused) fit()
+    const ids = new Set(selectedIds)
+    if (anchorId && anchorId === selected && !membersOf(id).includes(anchorId))
+      for (const member of membersOf(anchorId)) ids.add(member)
+    anchorId = undefined
+    const members = membersOf(id)
+    const remove = members.every((i) => ids.has(i))
+    for (const i of members) {
+      if (remove) ids.delete(i)
+      else ids.add(i)
+    }
+    selectedIds = [...ids]
+    selecting = ids.size > 0
+  }
+  const { pageIds, collapsedStacks, representatives } = $derived(groupLayout)
+  $effect(() => {
+    const keep = selectedIds.filter((id) => pageIds.has(id))
+    if (keep.length !== selectedIds.length) {
+      selectedIds = keep
+      if (!keep.length) selecting = false
+    }
+  })
+  function persist(cards: Card[], revision?: number) {
+    if (!cards.length) return
+    for (const c of cards) pendingDrops.set(c.id, c)
+    const request =
+      cards.length === 1 && revision === undefined
+        ? position(cards[0].id, cards[0].x, cards[0].y)
+        : positions(
+            cards.map((c) => ({ pageId: c.id, x: c.x, y: c.y })),
+            revision
+          )
+    void request.finally(() => {
+      for (const c of cards) if (pendingDrops.get(c.id) === c) pendingDrops.delete(c.id)
+      schedule()
+    })
+  }
+  let drag:
+    | {
+        type: 'pan' | 'move' | 'link' | 'marquee'
+        pointerId: number
+        group?: { id: string; label: boolean; locked: boolean; started: boolean }
+        node?: Card
+        panOrigin?: { x: number; y: number }
+        startX: number
+        startY: number
+        origin?: { x: number; y: number }
+        cards?: Card[]
+        revision: number
+        targets?: GroupFrame[]
+        bounds?: {
+          left: number
+          right: number
+          top: number
+          bottom: number
+          stack: boolean
+        }
+        initial?: string[]
+        additive?: boolean
+        toggleOnTap?: boolean
+      }
+    | undefined
+  let mouse = { x: 0, y: 0 },
+    moved = new Map<string, Card>()
+  function selectedCards(pageIds = selectedIds) {
+    const ids = new Set(pageIds)
+    for (const stack of collapsedStacks)
+      if (stack.pageIds.some((id) => ids.has(id))) for (const id of stack.pageIds) ids.add(id)
+    return project.pages.filter((c) => ids.has(c.id)).map(node)
+  }
+  async function insert(targetGroupId: string, index: number) {
+    const selected = new Set(selectedIds)
+    const pageIds: string[] = []
+    const seen = new Set<string>()
+    for (const id of [...project.order, ...project.pages.map((c) => c.id)]) {
+      if (!selected.has(id) || seen.has(id)) continue
+      const stack = collapsedStacks.find((g) => g.pageIds.includes(id) && selected.has(g.pageIds[0]))
+      for (const member of stack?.pageIds ?? [id]) {
+        if (selected.has(member) && !seen.has(member)) {
+          seen.add(member)
+          pageIds.push(member)
+        }
+      }
+    }
+    if (pageIds.length) await insertIntoGroup({ groupId: targetGroupId || null, pageIds, index })
+  }
+  export function nudge(key: string, distance: number) {
+    const cards = selectedCards()
+    if (!cards.length || cards.some((c) => c.locked)) return
+    const dx = key === 'ArrowLeft' ? -distance : key === 'ArrowRight' ? distance : 0
+    const dy = key === 'ArrowUp' ? -distance : key === 'ArrowDown' ? distance : 0
+    persist(cards.map((c) => ({ ...c, x: c.x + dx, y: c.y + dy })))
+    schedule()
+  }
+  function arrangeSelection(action: Arrangement) {
+    const cards = selectedCards()
+    const positions = selectionPositions(cards, collapsedStacks, action, project)
+    if (!positions.length) return
+    const byId = new Map(positions.map((position) => [position.pageId, position]))
+    persist(cards.map((card) => ({ ...card, ...byId.get(card.id) })))
+    schedule()
+  }
+  const marked = $derived(new Set(selectedIds))
+  let byId = $derived(new Map(project.pages.map((c) => [c.id, c])))
+  const sizes = $derived(new Map(project.pages.map((card) => [card.id, artboardSize(project, card)])))
+  const selectedCard = $derived(byId.get(selected) ?? slide)
+  const previewSize = $derived(getPageFormat(project, selectedCard))
+  function sizeOf(card: Card) {
+    return sizes.get(card.id) ?? artboardSize(project, card)
+  }
+  let indices = $derived(new Map(project.order.map((id, i) => [id, i + 1])))
+  const stackByRepresentative = $derived(new Map(collapsedStacks.map((stack) => [stack.pageIds[0], stack])))
+  const visibleCards = $derived(project.pages.filter((c) => (representatives.get(c.id) ?? c.id) === c.id))
+  const thumbnails = new BoardThumbnails()
+  let frames = $state.raw<GroupFrame[]>([])
+  let preview = $state.raw<{ drop: GroupDrop; draft: Project; slot: Card }>()
+  const layoutProject = $derived(preview?.draft ?? project)
+  const layoutCards = $derived(preview ? new Map(preview.draft.pages.map((c) => [c.id, c])) : byId)
+  const layoutRegions = $derived(
+    preview ? groupRegions(preview.draft.slideGroups, pageIds, representatives).regions : groupLayout.regions
+  )
+  const edges = $derived(groupEdges(layoutProject, representatives))
+  const joins = $derived.by(() => {
+    const inputs = new Map<string, string[]>()
+    for (const { from, to } of edges) {
+      const sources = inputs.get(to) ?? []
+      sources.push(from)
+      inputs.set(to, sources)
+    }
+    return [...inputs].filter(([, sources]) => sources.length > 1)
+  })
+  const branchIds = $derived(
+    new Set(edges.filter((edge) => !edge.active).flatMap((edge) => [edge.from, edge.to]))
+  )
+  function schedule() {
+    if (alive && !raf) raf = requestAnimationFrame(draw)
+  }
+  const motion = new BoardMotion()
+  let previousOrder: string[] = []
+  let previousSizes = new Map<string, { width: number; height: number }>()
+  let releasing = false
+  let railWasPreviewing = false
+  $effect.pre(() => {
+    if (
+      (preview && preview.draft.revision !== project.revision) ||
+      (drag?.group && drag.revision !== project.revision)
+    ) {
+      untrack(cancelMove)
+      return
+    }
+    const next = layoutProject.order,
+      cards = layoutCards
+    const currentSizes = sizes
+    const resized = [...currentSizes].some(([id, size]) => {
+      const previous = previousSizes.get(id)
+      return previous && (previous.width !== size.width || previous.height !== size.height)
+    })
+    previousSizes = currentSizes
+    const railTransition = !!railPreviewId || railWasPreviewing
+    if (railTransition) {
+      const targets = visibleCards
+      untrack(() => {
+        if (focused || autoFit) frameCards(targets, true, !focused)
+      })
+    }
+    if (resized && !railTransition) {
+      untrack(() => {
+        if (autoFit && !focused) fit()
+      })
+    }
+    railWasPreviewing = !!railPreviewId
+    const changed =
+      previousOrder.length !== next.length ||
+      next.some((id, i) => previousOrder[i] !== id) ||
+      !!preview ||
+      railTransition ||
+      releasing
+    releasing = false
+    const animate =
+      changed && !untrack(() => focused) && !matchMedia('(prefers-reduced-motion: reduce)').matches
+    motion.update(cards, animate, (id) => moved.has(id) || pendingDrops.has(id))
+    previousOrder = next
+    schedule()
+  })
+  function node(c: Card) {
+    const moving = moved.get(c.id)
+    if (moving) return moving
+    const local = pendingDrops.get(c.id)
+    return local ? { ...c, x: local.x, y: local.y } : motion.at(layoutCards.get(c.id) ?? c)
+  }
+  // The hit target follows the rendered outlet when a column flows downwards.
+  const bottomPorts = new Set<string>()
+  let camera:
+    | { start: number; x: number; y: number; zoom: number; to: { x: number; y: number; zoom: number } }
+    | undefined
+  // Only the last pointer sample can be painted. Preserve the final drop
+  // synchronously even when pointerup arrives before the next animation frame.
+  type Sample = Pick<PointerEvent, 'clientX' | 'clientY' | 'offsetX' | 'offsetY'>
+  let queuedMove: Sample | undefined
+  const detaching = new Set<string>()
+  function track(e: PointerEvent) {
+    if (!drag) return move(e)
+    if (e.pointerId !== drag.pointerId) return
+    const { clientX, clientY, offsetX, offsetY } = e
+    queuedMove = { clientX, clientY, offsetX, offsetY }
+    schedule()
+  }
+  function draw() {
+    if (queuedMove && drag) move(queuedMove)
+    queuedMove = undefined
+    raf = 0
+    if (motion.advance()) schedule()
+    if (camera) {
+      const t = Math.min(1, (performance.now() - camera.start) / 205)
+      const remaining = (1 - t) ** 3
+      x = camera.to.x + (camera.x - camera.to.x) * remaining
+      y = camera.to.y + (camera.y - camera.to.y) * remaining
+      zoom = camera.to.zoom + (camera.zoom - camera.to.zoom) * remaining
+      if (t < 1) schedule()
+      else camera = undefined
+    }
+    if (focused) {
+      const card = byId.get(selected)
+      if (card) centerPreview(card)
+    }
+    const ctx = canvas.getContext('2d', { alpha: false })!,
+      ratio = canvas.width / w
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
+    ctx.fillStyle = '#f7f7f9'
+    ctx.fillRect(0, 0, w, h)
+    // Hit testing uses the original targets. Paint from the same moving
+    // coordinates as the thumbnails and connectors, including pending writes.
+    const nextFrames = focused
+      ? []
+      : groupFrames(
+          layoutRegions,
+          (id) =>
+            preview?.drop.pageId === id
+              ? preview.slot
+              : ((detaching.has(id) ? undefined : (moved.get(id) ?? pendingDrops.get(id))) ??
+                motion.at(layoutCards.get(id)!)),
+          { x, y, zoom, w, h, captionHeight },
+          detaching,
+          layoutProject
+        )
+    if (!sameFrames(frames, nextFrames)) frames = nextFrames
+    for (const frame of frames) {
+      const current = frame.groups.some((group) => group.id === layoutProject.activeGroupId)
+      const lifting = !!moved.size && !!drag?.group && frame.groups.some((g) => g.id === drag?.group?.id)
+      const receiving = (current && !!preview) || lifting
+      ctx.beginPath()
+      ctx.roundRect(frame.x + 0.5, frame.y + 0.5, frame.width - 1, frame.height - 1, frame.compact ? 8 : 12)
+      ctx.fillStyle = current || lifting ? '#e1f4ea' : '#ededef'
+      ctx.fill()
+      ctx.lineWidth = receiving ? 2 : 1
+      ctx.strokeStyle = receiving ? '#13945a' : current ? '#8ccfac' : '#dedee5'
+      if (frame.empty) ctx.setLineDash([4, 4])
+      ctx.stroke()
+      if (frame.empty) ctx.setLineDash([])
+    }
+    ctx.translate(x, y)
+    ctx.scale(zoom, zoom)
+    const left = -x / zoom,
+      top = -y / zoom,
+      right = left + w / zoom,
+      bottom = top + h / zoom
+    bottomPorts.clear()
+    // Turn into shared endings beyond the longest branch, never across its cards.
+    const bends = new Map<string, number>()
+    if (flow && !focused)
+      for (const [to, sources] of joins) {
+        const right = Math.max(
+          ...sources.map((id) => {
+            const card = preview?.drop.pageId === id ? preview.slot : node(byId.get(id)!)
+            return card.x + sizeOf(card).width
+          })
+        )
+        bends.set(to, right)
+      }
+    const line = (a: Card, b: Card | { x: number; y: number }, active = true) => {
+      const { width: aw, height: ah } = sizeOf(a)
+      const target = 'id' in b ? sizeOf(b) : undefined
+      const pending = !target
+      const down = pending ? bottomPorts.has(a.id) : Math.abs(a.x - b.x) < aw * 0.45 && b.y > a.y + ah + 24
+      if (down && active && target) bottomPorts.add(a.id)
+      const sx = a.x + (down ? aw * 0.76 : aw),
+        sy = a.y + (down ? ah : ah / 2),
+        ex = b.x + (down && target ? target.width * 0.76 : 0),
+        ey = b.y + (target && !down ? target.height / 2 : 0)
+      if (
+        Math.max(sx, ex) + 90 < left ||
+        Math.min(sx, ex) - 90 > right ||
+        Math.max(sy, ey) + 50 < top ||
+        Math.min(sy, ey) - 50 > bottom
+      )
+        return
+      ctx.lineWidth = (active ? 1.7 : 1.25) / zoom
+      ctx.strokeStyle = pending ? '#08784c' : active ? '#27a36a' : '#b1b2c4'
+      ctx.beginPath()
+      ctx.moveTo(sx, sy)
+      if (down) {
+        const bend = Math.max(12, Math.abs(ey - sy) * 0.45)
+        ctx.bezierCurveTo(sx, sy + bend, ex, ey - bend, ex, ey)
+      } else if (ex < sx - 10 && !pending && ey > sy + ah) {
+        const mid = (sy + ey) / 2 - 13
+        ctx.bezierCurveTo(sx + 55, sy, sx + 55, mid, sx, mid)
+        ctx.lineTo(ex, mid)
+        ctx.bezierCurveTo(ex - 55, mid, ex - 55, ey, ex, ey)
+      } else {
+        const join = 'id' in b ? bends.get(b.id) : undefined
+        const start = join && join < ex - 16 ? Math.max(sx, join) : sx
+        if (start > sx) ctx.lineTo(start, sy)
+        const bend = Math.max(16, Math.abs(ex - start) * 0.45)
+        ctx.bezierCurveTo(start + bend, sy, ex - bend, ey, ex, ey)
+      }
+      ctx.stroke()
+      if (zoom > 0.25) {
+        ctx.fillStyle = active ? '#14975c' : '#b1b2c4'
+        ctx.beginPath()
+        ctx.moveTo(ex, ey)
+        if (down) {
+          ctx.lineTo(ex - 6, ey - 10)
+          ctx.lineTo(ex + 6, ey - 10)
+        } else {
+          ctx.lineTo(ex - 10, ey - 6)
+          ctx.lineTo(ex - 10, ey + 6)
+        }
+        ctx.fill()
+      }
+    }
+    if (flow && !focused) {
+      for (const { from, to, active } of edges) {
+        const a = byId.get(from),
+          b = byId.get(to)
+        if (a && b)
+          line(
+            preview?.drop.pageId === from ? preview.slot : node(a),
+            preview?.drop.pageId === to ? preview.slot : node(b),
+            active
+          )
+      }
+    }
+    if (preview) {
+      const { x: tx, y: ty } = preview.slot
+      const { width, height } = sizeOf(preview.slot)
+      ctx.save()
+      ctx.fillStyle = '#12915c1a'
+      ctx.fillRect(tx, ty, width, height)
+      ctx.strokeStyle = '#118655'
+      ctx.lineWidth = 2 / zoom
+      ctx.setLineDash([5 / zoom, 4 / zoom])
+      ctx.strokeRect(tx, ty, width, height)
+      ctx.restore()
+    }
+    if (drag?.type === 'link') line(drag.node!, mouse)
+    const visible = new Set<string>()
+    // Paint the active card last so it stays above its neighbours during a drag.
+    const highlighted = railPreviewId ?? selected
+    const topCard = byId.get(focused ? selected : (representatives.get(highlighted) ?? highlighted))
+    const drawOrder = focused
+      ? []
+      : visibleCards.filter((card) => {
+          if (card === topCard) return false
+          const c = node(card)
+          const { width, height } = sizeOf(c)
+          return (
+            c.x + width + 14 >= left &&
+            c.x - 14 <= right &&
+            c.y + height + captionHeight / zoom >= top &&
+            c.y <= bottom
+          )
+        })
+    if (topCard) drawOrder.push(topCard)
+    thumbnails.begin(zoom * ratio, drawOrder.length)
+    for (const original of drawOrder) {
+      const c = node(original)
+      const { width, height } = sizeOf(c)
+      const portX = width * 0.76
+      const stack = stackByRepresentative.get(c.id)
+      const idx = indices.get(c.id),
+        active =
+          (!selecting &&
+            drag?.type !== 'marquee' &&
+            c.id === (representatives.get(highlighted) ?? highlighted)) ||
+          marked.has(c.id) ||
+          !!stack?.pageIds.some((id) => marked.has(id))
+      ctx.save()
+      ctx.translate(c.x, c.y)
+      if (preview?.drop.pageId === c.id) ctx.globalAlpha = 0.8
+      if (!idx && !active) ctx.globalAlpha = flow && branchIds.has(c.id) ? 0.82 : 0.53
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(0, 0, width, height)
+      thumbnails.draw(ctx, c, project, visible, width, height, schedule)
+      if (showNames) {
+        const title =
+          stack && !focused
+            ? m.editor_stack_count({
+                name: stack.name,
+                included: stack.pageIds.filter((id) => indices.has(id)).length,
+                total: stack.pageIds.length
+              })
+            : c.title
+        const size = Math.min(12 / zoom, 60)
+        const labelWidth = Math.max(1, bottomPorts.has(c.id) ? portX - 14 : width)
+        ctx.globalAlpha = 1
+        ctx.font = `550 ${size}px -apple-system, sans-serif`
+        ctx.fillStyle = active ? '#161719' : '#484851'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        const limit = Math.max(1, Math.floor((labelWidth - 10) / size))
+        const label =
+          title.length > limit * 1.5
+            ? Array.from(title)
+                .slice(0, limit - 1)
+                .join('') + '…'
+            : title
+        if (labelWidth > 10)
+          ctx.fillText(label, labelWidth / 2, height + captionHeight / zoom / 2, labelWidth - 10)
+      }
+      if (focused) {
+        ctx.restore()
+        continue
+      }
+      ctx.lineWidth = (active ? 2 : 1) / zoom
+      ctx.strokeStyle = active ? '#161719' : '#14142716'
+      ctx.strokeRect(0, 0, width, height)
+      if (zoom > 0.29 && flow && !selecting) {
+        ctx.fillStyle = '#fff'
+        ctx.strokeStyle = '#13945a'
+        ctx.lineWidth = 2
+        ctx.beginPath()
+        const down = bottomPorts.has(c.id)
+        ctx.arc(down ? portX : width, down ? height : height / 2, 7, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+      }
+      ctx.restore()
+    }
+    if (drag?.type === 'marquee' && drag.origin) {
+      const left = Math.min(drag.origin.x, mouse.x),
+        top = Math.min(drag.origin.y, mouse.y)
+      ctx.fillStyle = '#19191c14'
+      ctx.strokeStyle = '#161719'
+      ctx.lineWidth = 1 / zoom
+      ctx.fillRect(left, top, Math.abs(mouse.x - drag.origin.x), Math.abs(mouse.y - drag.origin.y))
+      ctx.strokeRect(left, top, Math.abs(mouse.x - drag.origin.x), Math.abs(mouse.y - drag.origin.y))
+    }
+    thumbnails.end(visible)
+  }
+  function centerPreview(card: Card) {
+    const { width, height } = sizeOf(card)
+    previewWidth = Math.max(1, Math.min(w - Math.min(96, w * 0.1), ((h - 96) * width) / height))
+    zoom = previewWidth / width
+    x = w / 2 - (card.x + width / 2) * zoom
+    y = h / 2 - 16 - (card.y + height / 2) * zoom
+  }
+  export function focus(id: string) {
+    stopSelecting()
+    const original = byId.get(id)
+    if (!original || !w || !h) return
+    const c = node(original)
+    camera = undefined
+    motion.stop()
+    focused = true
+    autoFit = false
+    centerPreview(c)
+    schedule()
+  }
+  export function fit() {
+    frameCards(visibleCards, true)
+  }
+  function fitSelection() {
+    if (!selecting) {
+      focus(selected)
+      return
+    }
+    // A folded stack occupies just its representative's rectangle on the board.
+    const targets = new Set(selectedIds.map((id) => representatives.get(id) ?? id))
+    const cards = visibleCards.filter((c) => targets.has(c.id))
+    if (cards.length) frameCards(cards, false)
+  }
+  function frameCards(cards: Card[], all: boolean, animate = false) {
+    camera = undefined
+    focused = false
+    autoFit = all
+    if (!cards.length) {
+      schedule()
+      return
+    }
+    const xs = cards.map((c) => c.x),
+      ys = cards.map((c) => c.y)
+    const l = Math.min(...xs),
+      t = Math.min(...ys) - 36,
+      r = Math.max(...cards.map((card) => card.x + sizeOf(card).width)),
+      b = Math.max(...cards.map((card) => card.y + sizeOf(card).height))
+    const extra = groupLayout.regions.length ? 56 : 0
+    const nextZoom = Math.max(
+      0.001,
+      Math.min(all ? 1.2 : 12, (w - 72) / (r - l), (h - 105 - extra) / (b - t))
+    )
+    const to = { x: (w - (r + l) * nextZoom) / 2, y: (h - 36 - (b + t) * nextZoom) / 2, zoom: nextZoom }
+    if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+      camera = { start: performance.now(), x, y, zoom, to }
+    else {
+      x = to.x
+      y = to.y
+      zoom = to.zoom
+    }
+    schedule()
+  }
+  function scale(factor: number, cx = w / 2, cy = h / 2) {
+    focused = false
+    autoFit = false
+    camera = undefined
+    const next = Math.max(0.001, Math.min(12, zoom * factor))
+    x = cx - ((cx - x) * next) / zoom
+    y = cy - ((cy - y) * next) / zoom
+    zoom = next
+    schedule()
+  }
+  function point(e: Pick<MouseEvent, 'offsetX' | 'offsetY'>) {
+    return { x: (e.offsetX - x) / zoom, y: (e.offsetY - y) / zoom }
+  }
+  function hit(p: { x: number; y: number }) {
+    const contains = (c: Card) => {
+      const { width, height } = sizeOf(c)
+      return (
+        p.x >= c.x - 4 && p.x <= c.x + width + 12 && p.y >= c.y - 3 &&
+        p.y <= c.y + height + Math.max(captionHeight / zoom, bottomPorts.has(c.id) ? 12 : 3)
+      )
+    }
+    const current = byId.get(focused ? selected : (representatives.get(selected) ?? selected))
+    if (current && contains(node(current))) return node(current)
+    if (focused) return
+    const match = visibleCards.findLast((c) => contains(node(c)))
+    return match ? node(match) : undefined
+  }
+  function port(c: Card, p: { x: number; y: number }) {
+    const down = bottomPorts.has(c.id)
+    const { width, height } = sizeOf(c)
+    return (
+      flow &&
+      !selecting &&
+      !focused &&
+      zoom > 0.29 &&
+      Math.hypot(p.x - c.x - (down ? width * 0.76 : width), p.y - c.y - (down ? height : height / 2)) < Math.max(13, 10 / zoom)
+    )
+  }
+  let dropHint = $state('')
+  let candidate: GroupDrop | undefined
+  function clearCandidate() {
+    candidate = undefined
+    preview = undefined
+    dropHint = ''
+  }
+
+  function findTarget(card: Card, targets: GroupFrame[]) {
+    const px = x + mouse.x * zoom,
+      py = y + mouse.y * zoom
+    const frame = targets.find((f) => px >= f.x && px <= f.x + f.width && py >= f.y && py <= f.y + f.height)
+    // The final slot can extend beyond the old frame. Following the preview
+    // into that newly opened space must still commit the same insertion.
+    if (!frame)
+      return (
+        !!preview &&
+        mouse.x >= preview.slot.x &&
+        mouse.x <= preview.slot.x + sizeOf(preview.slot).width &&
+        mouse.y >= preview.slot.y &&
+        mouse.y <= preview.slot.y + sizeOf(preview.slot).height
+      )
+    const target = frame.groups.find((g) => g.id === project.activeGroupId) ?? frame.groups[0]
+    const group = project.slideGroups.find((g) => g.id === target.id)
+    if (!group) return false
+    if (group.order.includes(card.id)) {
+      if (
+        groupLayout.regions.some(
+          (r) => r.groups.some((g) => g.id === group.id) && r.members.includes(card.id)
+        )
+      )
+        return false
+      clearCandidate()
+      dropHint = m.editor_shared_slide()
+      return true
+    }
+    const region = groupLayout.regions.find((r) => r.groups.some((g) => g.id === target.id))
+    if (!region) return false
+    const lane = region.members.map((id) => byId.get(id)!)
+    const vertical = verticalLane(lane.length > 1 ? lane : group.order.map((id) => byId.get(id)!))
+    const index = region.emptySlot?.index ?? insertionAt(group.order, lane, mouse, vertical, project)
+    if (candidate?.targetGroupId === target.id && candidate.index === index) return true
+    candidate = { targetGroupId: target.id, index, pageId: card.id }
+    try {
+      const draft = transferGroupPage(project, candidate)
+      preview = { drop: candidate, draft, slot: draft.pages.find((c) => c.id === card.id)! }
+      dropHint = m.editor_drop_position({ name: target.name, position: index + 1 })
+    } catch (error) {
+      preview = undefined
+      dropHint = (error as Error).message
+    }
+    return true
+  }
+
+  export function cancelMove() {
+    if (!drag) return false
+    if (drag.type === 'marquee') selectedIds = drag.initial ?? []
+    queuedMove = undefined
+    if (drag.node) detaching.delete(drag.node.id)
+    if (canvas.hasPointerCapture(drag.pointerId)) canvas.releasePointerCapture(drag.pointerId)
+    if (preview) {
+      releasing = true
+      motion.release(moved.get(preview.drop.pageId)!)
+    }
+    drag = undefined
+    moved.clear()
+    clearCandidate()
+    updateCursor()
+    schedule()
+    return true
+  }
+  let removeOnDrop = false
+  function dragBounds(id: string) {
+    const stack = project.stacks?.find((s) => !s.collapsed && s.pageIds.includes(id))
+    const branch = groupLayout.regions.find(
+      (r) => r.groups.some((g) => g.id === project.activeGroupId) && r.members.includes(id)
+    )
+    if (
+      !stack &&
+      (!branch ||
+        project.order.length < 2 ||
+        project.slideGroups.some((g) => g.id !== project.activeGroupId && g.order.includes(id)))
+    )
+      return
+    const cards = (stack?.pageIds ?? branch!.members).map((key) => byId.get(key)!)
+    return {
+      left: Math.min(...cards.map((c) => c.x)),
+      right: Math.max(...cards.map((c) => c.x + sizeOf(c).width)),
+      top: Math.min(...cards.map((c) => c.y)),
+      bottom: Math.max(...cards.map((c) => c.y + sizeOf(c).height)),
+      stack: !!stack
+    }
+  }
+  function showMenu(anchor: MenuAnchor) {
+    const rect = canvas.getBoundingClientRect()
+    const id = anchor.keyboard
+      ? selected
+      : hit(point({ offsetX: anchor.x - rect.left, offsetY: anchor.y - rect.top }))?.id
+    if (!id) return false
+    cancelMove()
+    if (!selecting) select(id)
+    context(anchor, id)
+  }
+  function frameAt(px: number, py: number) {
+    return frames.findLast(
+      (f) => !f.empty && px >= f.x && px <= f.x + f.width && py >= f.y && py <= f.y + f.height
+    )
+  }
+  function updateCursor() {
+    if (drag) return
+    const c = !spaceHeld && !focused ? hit(mouse) : undefined
+    const overGroup = !c && !focused && frameAt(mouse.x * zoom + x, mouse.y * zoom + y)
+    if (c && port(c, mouse)) canvas.style.cursor = 'crosshair'
+    else canvas.style.cursor = spaceHeld || c || overGroup ? 'grab' : 'default'
+  }
+  export function hand(held: boolean) {
+    if (held === spaceHeld) return
+    spaceHeld = held
+    updateCursor()
+  }
+  function blur() {
+    hand(false)
+    cancelMove()
+  }
+  function down(e: PointerEvent, labelFrame?: GroupFrame, labelId?: string) {
+    if (drag || !e.isPrimary || e.button !== 0 || (e.ctrlKey && e.pointerType === 'mouse')) return
+    camera = undefined
+    // Capture on the stable canvas. A label may leave the viewport mid-drag.
+    canvas.setPointerCapture(e.pointerId)
+    const start = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, revision: project.revision }
+    if (spaceHeld) {
+      // Client deltas also work when the press originated on a group label.
+      drag = { ...start, type: 'pan', panOrigin: { x, y } }
+      canvas.style.cursor = 'grabbing'
+      return
+    }
+    mouse = point(e)
+    const c = labelFrame ? undefined : hit(mouse)
+    if (focused && c) return
+    const frame = labelFrame ?? (!c && !focused && !e.shiftKey ? frameAt(e.offsetX, e.offsetY) : undefined)
+    if (frame) {
+      const id = labelId ?? frame.groups.find((g) => g.id === project.activeGroupId)?.id ?? frame.groups[0].id
+      const region = groupLayout.regions.find((r) => r.groups.some((g) => g.id === id))
+      if (!region?.members.length) return
+      // Only move the framed branch. Shared entrances and exits stay in place.
+      const cards = region.members
+        .flatMap((key) => stackByRepresentative.get(key)?.pageIds ?? [key])
+        .map((key) => pendingDrops.get(key) ?? byId.get(key)!)
+      drag = {
+        ...start,
+        type: 'move',
+        cards,
+        group: { id, label: !!labelFrame, locked: cards.some((card) => card.locked), started: false }
+      }
+      canvas.style.cursor = 'grabbing'
+      return
+    }
+    const toggleOnTap = !!c && e.shiftKey && marked.has(c.id)
+    if (c) {
+      if (e.shiftKey) {
+        if (!toggleOnTap) toggleSelection(c.id)
+      } else if (!marked.has(c.id)) {
+        if (selecting) stopSelecting()
+        anchorId = c.id
+        select(c.id)
+      }
+    }
+    const type = c ? (port(c, mouse) ? 'link' : 'move') : 'marquee'
+    removeOnDrop = false
+    drag = {
+      ...start,
+      targets: type === 'move' && !selecting && c && membersOf(c.id).length === 1 ? frames : undefined,
+      node: c,
+      bounds:
+        type === 'move' && !selecting && c && membersOf(c.id).length === 1 ? dragBounds(c.id) : undefined,
+      toggleOnTap,
+      type,
+      additive: e.shiftKey,
+      origin: { ...mouse },
+      cards: type === 'move' ? selectedCards(selecting ? selectedIds : membersOf(c!.id)) : undefined,
+      initial: type === 'marquee' ? [...selectedIds] : undefined
+    }
+    canvas.style.cursor = type === 'marquee' ? 'crosshair' : 'grabbing'
+  }
+  function move(e: Sample) {
+    mouse = point(e)
+    if (!drag) return updateCursor()
+    if (drag.group) {
+      const dx = e.clientX - drag.startX,
+        dy = e.clientY - drag.startY
+      if (!drag.group.started && Math.hypot(dx, dy) < 4) return
+      drag.group.started = true
+      if (drag.group.locked) {
+        dropHint = m.editor_locked_group()
+        canvas.style.cursor = 'not-allowed'
+        return
+      }
+      // Derive one world-space delta from the initial press at any zoom.
+      // Reuse each card for the frame, curves and thumbnails until release.
+      const tx = Math.round(dx / zoom),
+        ty = Math.round(dy / zoom)
+      for (const card of drag.cards!) {
+        let copy = moved.get(card.id)
+        if (!copy) {
+          copy = { ...card }
+          moved.set(card.id, copy)
+        }
+        copy.x = card.x + tx
+        copy.y = card.y + ty
+      }
+      schedule()
+      return
+    }
+    if (drag.type === 'pan' && drag.panOrigin) {
+      if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 3) return
+      focused = false
+      autoFit = false
+      x = drag.panOrigin.x + e.clientX - drag.startX
+      y = drag.panOrigin.y + e.clientY - drag.startY
+      mouse = point(e)
+    }
+    if (
+      drag.type === 'move' &&
+      (moved.size || Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 3)
+    ) {
+      if (drag.cards?.some((card) => card.locked)) return
+      const dx = Math.round(mouse.x - drag.origin!.x),
+        dy = Math.round(mouse.y - drag.origin!.y)
+      moved = new Map(drag.cards!.map((c) => [c.id, { ...c, x: c.x + dx, y: c.y + dy }]))
+      const bounds = drag.bounds
+      const c = moved.get(drag.node!.id)!
+      removeOnDrop = false
+      detaching.delete(c.id)
+      if (drag.targets && drag.revision === project.revision && findTarget(c, drag.targets)) {
+        schedule()
+        return
+      }
+      clearCandidate()
+      if (bounds) {
+        const tolerance = 8 / zoom
+        const { width, height } = sizeOf(c)
+        removeOnDrop =
+          c.x + width < bounds.left - tolerance ||
+          c.x > bounds.right + tolerance ||
+          c.y + height < bounds.top - tolerance ||
+          c.y > bounds.bottom + tolerance
+        if (removeOnDrop && !bounds.stack) detaching.add(c.id)
+        if (removeOnDrop) dropHint = bounds.stack ? m.editor_remove_stack() : m.editor_remove_group()
+      }
+    }
+    if (drag.type === 'marquee' && drag.origin) {
+      if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 3) return
+      focused = false
+      const left = Math.min(drag.origin.x, mouse.x),
+        right = Math.max(drag.origin.x, mouse.x)
+      const top = Math.min(drag.origin.y, mouse.y),
+        bottom = Math.max(drag.origin.y, mouse.y)
+      const hits = new Set(drag.additive ? drag.initial : [])
+      if (drag.additive && anchorId && anchorId === selected)
+        for (const id of membersOf(anchorId)) hits.add(id)
+      for (const item of visibleCards) {
+        const c = node(item)
+        const { width, height } = sizeOf(c)
+        if (c.x > right || c.x + width < left || c.y > bottom || c.y + height < top) continue
+        const stack = stackByRepresentative.get(c.id)
+        if (stack) for (const id of stack.pageIds) hits.add(id)
+        else hits.add(c.id)
+      }
+      // Only invalidate the rail and layout tools when a card crosses the boundary.
+      if (marked.size !== hits.size || selectedIds.some((id) => !hits.has(id))) selectedIds = [...hits]
+    }
+    schedule()
+  }
+  function up(e: PointerEvent) {
+    if (!drag || e.pointerId !== drag.pointerId) return
+    if (e.type === 'pointercancel') {
+      cancelMove()
+      return
+    }
+    if (drag.group || queuedMove || moved.size || drag.type === 'marquee' || drag.type === 'pan') move(e)
+    queuedMove = undefined
+    const dest = drag.type === 'link' ? hit(point(e)) : undefined
+    const tap = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) < 3
+    if (tap && !moved.size && drag.node && drag.type === 'move') {
+      if (drag.toggleOnTap) toggleSelection(drag.node.id)
+      else if (selecting && !drag.additive) {
+        stopSelecting()
+        anchorId = drag.node.id
+        select(drag.node.id)
+      }
+    }
+    if (drag.type === 'marquee') {
+      if (tap) selectedIds = drag.additive ? drag.initial! : []
+      if (!tap || !drag.additive) anchorId = undefined
+      selecting = selectedIds.length > 0
+    }
+    if (drag.type === 'link' && dest && dest.id !== drag.node?.id) link(drag.node!.id, dest.id)
+    if (drag.group) {
+      const { group, cards, revision } = drag
+      if (!group.started && group.label) switchGroup(group.id)
+      else if (
+        moved.size &&
+        revision === project.revision &&
+        cards!.some((c) => moved.get(c.id)!.x !== c.x || moved.get(c.id)!.y !== c.y)
+      ) {
+        autoFit = false
+        persist([...moved.values()], revision)
+      }
+    } else if (moved.size && !tap && (!drag.targets || drag.revision === project.revision)) {
+      const card = moved.get(drag.node!.id)!
+      if (preview) {
+        releasing = true
+        motion.release(card)
+        void transfer(preview.drop, preview.draft)
+        if (autoFit)
+          void tick().then(() => {
+            if (autoFit && !drag) frameCards(visibleCards, true, true)
+          })
+      } else if (removeOnDrop) {
+        autoFit = false
+        pendingDrops.set(card.id, card)
+        void detach(card.id, { x: card.x, y: card.y }).finally(() => {
+          if (pendingDrops.get(card.id) === card) {
+            detaching.delete(card.id)
+            pendingDrops.delete(card.id)
+          }
+          schedule()
+        })
+      } else if (!dropHint) {
+        autoFit = false
+        persist([...moved.values()])
+      }
+    }
+    if (drag.node && !pendingDrops.has(drag.node.id)) detaching.delete(drag.node.id)
+    drag = undefined
+    clearCandidate()
+    moved = new Map()
+    updateCursor()
+    schedule()
+  }
+  function wheel(e: WheelEvent) {
+    if (drag) {
+      e.preventDefault()
+      return
+    }
+    if (e.target !== canvas && !(e.target instanceof Element && e.target.closest('[data-group-labels]')))
+      return
+    e.preventDefault()
+    camera = undefined
+    if (e.ctrlKey || e.metaKey || (!e.deltaX && !e.shiftKey)) {
+      const rect = host.getBoundingClientRect()
+      scale(Math.exp(-e.deltaY * 0.003), e.clientX - rect.left, e.clientY - rect.top)
+    } else {
+      focused = false
+      autoFit = false
+      x -= e.deltaX || e.deltaY
+      y -= e.deltaX ? e.deltaY : 0
+      schedule()
+    }
+  }
+  $effect(() => {
+    project.revision
+    selected
+    selectedIds
+    selecting
+    flow
+    showNames
+    schedule()
+  })
+  const align: ApplyLayout = async (revision, changes) => {
+    if (changes.length) await arrange(revision, changes)
+    await tick()
+    fit()
+  }
+  onMount(() => {
+    alive = true
+    const observer = new ResizeObserver(() => {
+      const dw = host.clientWidth - w,
+        dh = host.clientHeight - h
+      w = host.clientWidth
+      h = host.clientHeight
+      if (!w || !h) return
+      const ratio = Math.min(devicePixelRatio, 2)
+      canvas.width = Math.round(w * ratio)
+      canvas.height = Math.round(h * ratio)
+      if (focused) focus(selected)
+      else if (autoFit) fit()
+      else {
+        x += dw / 2
+        y += dh / 2
+      }
+      // A canvas resize clears the backing store before paint.
+      cancelAnimationFrame(raf)
+      draw()
+    })
+    observer.observe(host)
+    host.addEventListener('wheel', wheel, { passive: false })
+    return () => {
+      alive = false
+      observer.disconnect()
+      cancelAnimationFrame(raf)
+      host.removeEventListener('wheel', wheel)
+      thumbnails.clear()
+    }
+  })
+</script>
+
+<svelte:window
+  onkeyup={(event) => {
+    if (event.code === 'Space') hand(false)
+  }}
+  onblur={blur}
+/>
+
+<div class="board" bind:this={host}>
+  <canvas
+    aria-label={m.editor_board()}
+    bind:this={canvas}
+    onpointerdown={down}
+    onpointermove={track}
+    use:contextTrigger={showMenu}
+    tabindex="0"
+    aria-haspopup="menu"
+    onpointerup={up}
+    onpointercancel={up}
+    onlostpointercapture={(e) => {
+      if (drag?.pointerId === e.pointerId) cancelMove()
+    }}
+    ondblclick={(e) => {
+      if (selecting || spaceHeld) return
+      if (focused) {
+        fit()
+        return
+      }
+      const c = hit(point(e))
+      if (c) {
+        select(c.id)
+        focus(c.id)
+      } else if (!frameAt(e.offsetX, e.offsetY)) fit()
+    }}
+  ></canvas>
+  {#if !focused && frames.length}
+    <GroupLabels {frames} grab={down} activeGroupId={layoutProject.activeGroupId} {switchGroup} />
+  {/if}
+  {#if focused && selected === slide.id && (inline?.saving || (slide.version === byId.get(selected)?.version && slide.presentationRevision === (byId.get(selected)?.previewRevision ?? project.revision)))}
+    <div class="focused" style:width={previewWidth + 'px'} style:aspect-ratio={`${previewSize.width} / ${previewSize.height}`}>
+      {#key slide.id}
+        <Preview {slide} {inline} size={previewSize} {onFilesDragOver} {onFilesDrop} />
+      {/key}
+    </div>
+  {/if}
+  {#if dropHint}<span class="drop-hint" role="status">{dropHint}</span>{/if}
+  <div class="controls row" role="group" aria-label={m.editor_board_tools()}>
+    <BoardTools
+      {project}
+      {pageIds}
+      {selecting}
+      bind:showNames
+      {stopSelecting}
+      bind:flow
+      {focused}
+      visibleCount={visibleCards.length}
+      {selectedIds}
+      {arrangeSelection}
+      {selectedCards}
+      {stackAction}
+      {insert}
+      applyLayout={align}
+    />
+    {#if visibleCards.length || focused}
+      <span class="divider"></span>
+      <BoardZoom
+        {zoom}
+        {scale}
+        {fit}
+        {fitSelection}
+        {selecting}
+        canFrame={!focused && (!selecting || selectedIds.length > 0)}
+      />
+    {/if}
+  </div>
+  {#if selecting}
+    <div class="selection-status row" role="group" aria-label={m.editor_multi_select()}>
+      <span aria-live="polite">{m.editor_selection_count({ count: selectedIds.length })}</span>
+      {#if selectedIds.length < pageIds.size}
+        <button onclick={() => (selectedIds = [...pageIds])}>{m.editor_select_all()}</button>
+      {/if}
+      <button class="finish" onclick={stopSelecting}>{m.editor_deselect()}</button>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .board,
+  canvas {
+    width: 100%;
+    height: 100%;
+    position: relative;
+    display: block;
+    touch-action: none;
+  }
+  .board {
+    border-radius: inherit;
+    container-type: size;
+    overflow: hidden;
+  }
+  canvas {
+    cursor: default;
+    border-radius: inherit;
+  }
+  canvas:focus-visible {
+    outline: 2px solid #17181a38;
+    outline-offset: -2px;
+  }
+  .focused {
+    position: absolute;
+    inset: calc(50% - 16px) auto auto 50%;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+  }
+  .drop-hint {
+    position: absolute;
+    bottom: 72px;
+    left: 50%;
+    transform: translateX(-50%);
+    border-radius: 8px;
+    background: #202124;
+    color: white;
+    padding: 8px 12px;
+    font-size: 13px;
+    max-width: calc(100% - 24px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .controls {
+    --tool-blue: #0875e1;
+    --tool-hover: #0565c6;
+    --ease: cubic-bezier(0.23, 1, 0.32, 1);
+    --button-size: 36px;
+    --button-radius: 10px;
+    position: absolute;
+    bottom: 15px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    background: #fff;
+    border-radius: calc(var(--button-radius) + 4px);
+    padding: 4px;
+    gap: 2px;
+    box-shadow:
+      0 4px 18px #1314290d,
+      0 1px 4px #1314290a,
+      0 0 0 1px #13142906;
+    color: #484851;
+  }
+  .controls :global(.tool) {
+    position: relative;
+    padding: 0 var(--tool-padding, 0px);
+    min-width: var(--tool-width, var(--button-size));
+    min-height: var(--button-size);
+    border-radius: var(--button-radius);
+    transition:
+      transform 120ms var(--ease),
+      background-color 110ms ease,
+      color 110ms ease;
+    touch-action: manipulation;
+  }
+  .controls :global(.tool:focus-visible) {
+    z-index: 1;
+  }
+  .controls :global(.tool:enabled:active:not(:focus-visible)) {
+    transform: scale(0.95);
+  }
+  .controls :global(.tool:is([aria-pressed='true'], [aria-expanded='true'])) {
+    background: var(--tool-blue);
+    color: white;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .controls :global(.tool:is([aria-pressed='true'], [aria-expanded='true']):enabled:hover) {
+      background: var(--tool-hover);
+      color: white;
+    }
+  }
+  .controls:not(:has(:global([aria-expanded='true']))) :global([data-tip]::after) {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: calc(100% + 11px);
+    left: var(--tip-left, 50%);
+    width: max-content;
+    max-width: min(190px, 65cqw);
+    white-space: normal;
+    transform: translateX(var(--tip-offset, -50%));
+    padding: 6px 9px;
+    background: #26262b;
+    color: white;
+    font-size: 12px;
+    font-weight: 510;
+    line-height: 1.35;
+    border-radius: 7px;
+    pointer-events: none;
+    visibility: hidden;
+  }
+  .controls:not(:has(:global([aria-expanded='true']))) :global([data-tip]:focus-visible::after) {
+    visibility: visible;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .controls:not(:has(:global([aria-expanded='true']))) :global([data-tip]:hover:not(:active)::after) {
+      visibility: visible;
+      transition: visibility 0s 320ms;
+    }
+  }
+  .selection-status {
+    flex-wrap: wrap;
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: calc(100% - 8px);
+    width: max-content;
+    padding: 2px 6px;
+    border-radius: 12px;
+    background: white;
+    box-shadow:
+      0 2px 12px #1314290d,
+      0 0 0 1px #13142906;
+    font-size: 13px;
+    font-weight: 600;
+    gap: 3px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .selection-status span {
+    margin-right: auto;
+    padding-left: 4px;
+  }
+  .selection-status button {
+    font-size: 13px;
+    padding: 0 8px;
+    color: #52525c;
+  }
+  .selection-status .finish {
+    color: var(--accent);
+    font-weight: 650;
+  }
+  .divider {
+    height: 17px;
+    width: 1px;
+    background: #e5e5eb;
+    margin: 0 5px;
+  }
+  @container (max-width: 410px) {
+    .controls {
+      --button-size: 32px;
+      --button-radius: 9px;
+      gap: 1px;
+    }
+    .divider {
+      margin: 0 3px;
+    }
+  }
+  @container (max-width: 320px) {
+    .controls {
+      --button-size: 30px;
+    }
+    .controls :global(.tools > button:first-child) {
+      --tip-left: 0;
+      --tip-offset: 0;
+    }
+    .controls :global(.fit) {
+      --tip-left: 100%;
+      --tip-offset: -100%;
+    }
+  }
+  @container (max-width: 300px) {
+    .controls {
+      --button-size: 28px;
+    }
+  }
+  @media (prefers-contrast: more) {
+    .controls {
+      outline: 1px solid currentColor;
+    }
+  }
+</style>

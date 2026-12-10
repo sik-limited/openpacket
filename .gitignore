@@ -1,0 +1,34 @@
+node_modules/
+.svelte-kit/
+/src/lib/paraglide/
+/project.inlang/cache/
+build/
+test-results/
+playwright-report/
+coverage/
+*.log
+.DS_Store
+/docs/
+
+# Local portfolios, backups and export folders
+.data/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+openpacket-backup*.json
+/exports/
+
+# Only the bundled writing example is shared.
+/.agents/skills/*
+!/.agents/skills/portfolio-case-study/
+/.agents/skills/portfolio-case-study/*
+!/.agents/skills/portfolio-case-study/SKILL.md
+
+# Local credentials and tool configuration
+.env*
+!.env.example
+*.pem
+*.key
+/.mcp.json
+/.codex/
