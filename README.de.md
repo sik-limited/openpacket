@@ -20,7 +20,7 @@ npx playwright install chromium
 npm run dev
 ```
 
-Öffne die im Terminal angezeigte Adresse, um deine Projekte zu sehen. Die Standardadresse lautet [http://127.0.0.1:5173](http://127.0.0.1:5173). Mit Ctrl+C im Terminal beendest du die App.
+Öffne die im Terminal angezeigte Adresse, um deine Projekte zu sehen. Die Standardadresse lautet [http://127.0.0.1:5412](http://127.0.0.1:5412). Mit Ctrl+C im Terminal beendest du die App.
 
 ### Mit KI installieren
 

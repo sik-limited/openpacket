@@ -7,7 +7,7 @@ import {
   WORKSPACE_HEADER,
   workspacePattern
 } from '../src/lib/workspace-url.ts'
-export const origin = new URL(process.env.OPENPACKET_URL || 'http://127.0.0.1:5173')
+export const origin = new URL(process.env.OPENPACKET_URL || 'http://127.0.0.1:5412')
 if (
   !['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) ||
   !['http:', 'https:'].includes(origin.protocol) ||

@@ -20,7 +20,7 @@ npx playwright install chromium
 npm run dev
 ```
 
-Abre la dirección que aparece en la terminal para ver tus proyectos. La dirección predeterminada es [http://127.0.0.1:5173](http://127.0.0.1:5173). Para detener la aplicación, pulsa Ctrl+C en la terminal.
+Abre la dirección que aparece en la terminal para ver tus proyectos. La dirección predeterminada es [http://127.0.0.1:5412](http://127.0.0.1:5412). Para detener la aplicación, pulsa Ctrl+C en la terminal.
 
 ### Instalar con IA
 

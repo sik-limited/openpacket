@@ -5,6 +5,7 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [sveltekit({ adapter: adapter() }), paraglideVitePlugin({ project: './project.inlang' })],
   server: {
+    port: 5412,
     watch: { ignored: ['**/.data/**', '**/test-results/**'] },
     fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/.data/**'] }
   },

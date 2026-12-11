@@ -20,7 +20,7 @@ npx playwright install chromium
 npm run dev
 ```
 
-Open the address shown in the terminal to see your projects. The default is [http://127.0.0.1:5173](http://127.0.0.1:5173). To stop the app, press Ctrl+C in the terminal.
+Open the address shown in the terminal to see your projects. The default is [http://127.0.0.1:5412](http://127.0.0.1:5412). To stop the app, press Ctrl+C in the terminal.
 
 ### Install with AI
 
