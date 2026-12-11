@@ -3,4 +3,4 @@
   let { data } = $props()
 </script>
 
-{#key data.project.id}<Editor initial={data.project} first={data.slide} />{/key}
+{#key data.project.id}<Editor initial={data.project} />{/key}

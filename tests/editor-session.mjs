@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
-import { command, isCommand } from './commands.mjs'
+import { command } from './commands.mjs'
 
 export async function openEditor(t) {
   const directory = await mkdtemp(join(tmpdir(), 'openpacket-editor-'))
@@ -49,11 +49,6 @@ export async function openEditor(t) {
 
 // The server-rendered toolbar is visible before Svelte has attached its event handlers.
 export async function visitProject(page, origin, id) {
-  const ready = page.waitForResponse(
-    (response) =>
-      isCommand(response.request(), 'get_presentation_page') &&
-      response.request().postDataJSON().args.projectId === id
-  )
   await page.goto(origin + '/p/' + id)
-  assert.ok((await ready).ok())
+  await page.waitForFunction(() => document.querySelector('main canvas')?.width > 300)
 }

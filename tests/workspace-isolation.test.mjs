@@ -36,6 +36,12 @@ test(
     const second = await call('create_workspace', { name: 'Pitch deck' })
     const a = await client(origin, first.id),
       b = await client(origin, second.id)
+    assert.equal((await fetch(origin + '/api/workspace?catalog=1')).status, 403)
+    assert.deepEqual(await (await a.request('workspace?catalog=1')).json(), {
+      currentId: first.id,
+      selectedId: 'default',
+      workspaces: [{ id: 'default', name: 'Personal' }, first, second]
+    })
     await a.call('create_workspace', { name: '  PITCH DECK  ' }, 409)
     await b.call('rename_workspace', { name: 'Writing' }, 409)
     assert.deepEqual(await b.call('get_workspace'), second)
@@ -187,8 +193,22 @@ test(
     await page.waitForFunction(() => !!window.registered.get_workspace)
     const button = (name) => page.getByRole('button', { name, exact: true })
     const picker = () => page.getByRole('button', { name: /^Workspace / })
+    await page.context().clearCookies({ name: 'openpacket.local' })
+    const catalog = (url) => new URL(url).searchParams.get('catalog') === '1'
+    const catalogRequests = []
+    page.on('request', (request) => {
+      if (catalog(request.url())) catalogRequests.push(request.url())
+    })
+    const expired = page.waitForResponse((r) => catalog(r.url()) && r.status() === 403)
     await picker().click()
-    await button('New workspace').click()
+    await expired
+    await page.getByText('MCP and CLI use Personal by default.', { exact: true }).waitFor()
+    assert.equal(catalogRequests.length, 2)
+    await page.keyboard.press('Escape')
+    await page.locator('.workspace-menu').waitFor({ state: 'hidden' })
+    await picker().click()
+    await page.getByRole('button', { name: 'New workspace' }).click()
+    assert.equal(catalogRequests.length, 3)
     const dialog = page.getByRole('dialog')
     await dialog.getByRole('textbox').fill('Studio')
     await dialog.getByRole('button', { name: 'Create', exact: true }).click()
@@ -214,6 +234,8 @@ test(
     assert.ok((await link.getAttribute('href')).includes('workspace=' + id))
     const preview = page.waitForResponse((r) => isCommand(r.request(), 'get_presentation_page') && r.ok())
     await link.click()
+    await page.waitForFunction(() => document.querySelector('main canvas')?.width > 300)
+    await button('Slide details').click()
     await preview
     await page.waitForFunction(() => !!window.registered.get_editor_context)
     await page.waitForFunction(
@@ -229,6 +251,8 @@ test(
     await page.locator('a[href^="/skills?workspace="]').click()
     await page.locator('a[href^="/?workspace="]').click()
     await picker().click()
+    await page.getByText('MCP and CLI use Pitch decks by default.', { exact: true }).waitFor()
+    await page.context().clearCookies({ name: 'openpacket.local' })
     await button('Personal').click()
     await page.waitForURL(origin + '/')
     await page.getByText('Private portfolio', { exact: true }).first().waitFor()

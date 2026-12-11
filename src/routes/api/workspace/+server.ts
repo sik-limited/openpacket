@@ -1,7 +1,7 @@
 import { json, type RequestHandler } from '@sveltejs/kit'
 import { z } from 'zod'
 import { DEFAULT_WORKSPACE } from '#lib/workspace-url.ts'
-import { gallerySelection, selectWorkspace, watchGallery } from '#lib/server/workspace.ts'
+import { gallerySelection, listWorkspaces, selectWorkspace, watchGallery, workspaceId } from '#lib/server/workspace.ts'
 import { profileFor } from '#lib/server/commands/access.ts'
 import { failure, OperationError } from '#lib/server/commands/errors.ts'
 import { eventStream } from '#lib/server/event-stream.ts'
@@ -14,6 +14,10 @@ export const GET: RequestHandler = ({ request, url }) => {
     if (url.searchParams.get('watch') === '1') {
       if (profile === 'public') throw new OperationError(403, 'Editor access required')
       return eventStream(request.signal, watchGallery)
+    }
+    if (url.searchParams.get('catalog') === '1') {
+      if (profile !== 'management') throw new OperationError(403, 'Management access required')
+      return json({ currentId: workspaceId(), selectedId: gallerySelection().id, workspaces: listWorkspaces() }, { headers })
     }
     // Public discovery never exposes the local user's current workspace.
     return json(profile === 'public' ? { id: DEFAULT_WORKSPACE, selection: null } : gallerySelection(), {

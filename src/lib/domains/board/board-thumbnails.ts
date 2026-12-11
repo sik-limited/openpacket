@@ -7,9 +7,10 @@ import { jpegDimensions, ThumbnailCache } from './thumbnail-cache'
 const sizes = [thumbnailMaxEdge, 240, 128, 64, 32, 16]
 const budget = 32 * 1024 * 1024
 const fullSize = thumbnailMaxEdge ** 2 * 4
+const concurrentThumbnails = 3
 
 export class BoardThumbnails {
-  private cache = new ThumbnailCache<ImageBitmap>(budget, 4, (bitmap) => bitmap.close())
+  private cache = new ThumbnailCache<ImageBitmap>(budget, concurrentThumbnails, (bitmap) => bitmap.close())
   private loading = new Set<string>()
   // Only cache keys are retained here. The byte-budgeted LRU owns every bitmap.
   private lastPaint = new Map<string, { key: string; format: string }>()
@@ -17,9 +18,9 @@ export class BoardThumbnails {
   private bytesPerImage = fullSize
 
   begin(scale: number, count: number) {
-    // Leave room for four full JPEG decodes while all visible bitmaps stay resident.
+    // Reserve room for full JPEG decodes while the visible bitmaps stay resident.
     this.scale = scale
-    this.bytesPerImage = (budget - 4 * fullSize) / Math.max(count, 1)
+    this.bytesPerImage = (budget - concurrentThumbnails * fullSize) / Math.max(count, 1)
   }
 
   draw(
@@ -87,7 +88,8 @@ export class BoardThumbnails {
       .load(
         key,
         async (signal) => {
-          const response = await fetch(url, { signal })
+          // On HTTP/1.1 these requests share browser connections with writes and SSE.
+          const response = await fetch(url, { signal, priority: 'low' })
           if (!response.ok) throw Error(m.app_thumbnail_unavailable())
           if (Number(response.headers.get('content-length')) > 8_000_000)
             throw Error(m.app_thumbnail_too_large())

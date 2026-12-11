@@ -6,7 +6,8 @@ import {
   SOURCE_HEADER,
   WORKSPACE_HEADER,
   workspacePattern,
-  workspaceUrl
+  workspaceUrl,
+  type Workspace
 } from './workspace-url.ts'
 import { m } from '#lib/paraglide/messages.js'
 import type { Card, Project } from './types'
@@ -148,8 +149,27 @@ export async function removeSample(id: string, revision: number) {
   await request('samples/' + encodeURIComponent(id) + '?' + query, { method: 'DELETE' })
 }
 
-export async function getWorkspaceSelection(): Promise<{ id: string }> {
-  return (await request('workspace')).json()
+export async function getWorkspaceCatalog(): Promise<{ currentId: string; selectedId: string; workspaces: Workspace[] }> {
+  return (await request('workspace?catalog=1')).json()
+}
+
+export async function withWorkspaceSession<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation()
+  } catch (error) {
+    if (!error || typeof error !== 'object' || !('status' in error) || error.status !== 403 ||
+      credentials().has('Authorization')) throw error
+    // A local page can restore its browser cookie after a development server restart.
+    const session = await fetch(workspaceUrl('/', documentWorkspace), {
+      method: 'HEAD',
+      mode: 'same-origin',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      redirect: 'error'
+    })
+    if (!session.ok) throw error
+    return operation()
+  }
 }
 
 export async function switchWorkspace(id: string) {

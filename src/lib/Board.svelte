@@ -22,18 +22,20 @@
   import { artboardSize, getPageFormat, thumbnailSize } from './page-format'
   import type { Project, Card, Slide } from './types'
   import { BoardThumbnails } from './domains/board/board-thumbnails'
-  import { PreviewSources, type PresentationSlide, type PreviewRequest } from './domains/board/preview-sources'
+  import { previewRequest, type PreviewSources, type PresentationSlide, type PreviewRequest } from './domains/board/preview-sources'
   import { groupEdges } from './domains/board/model/group-edges'
   let {
     project,
     groupLayout,
     railPreviewId,
     selected,
+    focused = $bindable(false),
     selecting = $bindable(false),
     selectedIds = $bindable([]),
     select,
     context,
     slide,
+    previewSources,
     inline,
     onFilesDragOver,
     onFilesDrop,
@@ -51,11 +53,13 @@
     groupLayout: ProjectRegions
     railPreviewId?: string
     selected: string
+    focused?: boolean
     selecting?: boolean
     selectedIds?: string[]
     select: (id: string) => void
     context: (anchor: MenuAnchor, id: string) => void
-    slide: Slide & Card & { presentationRevision?: number }
+    slide?: Slide & Card & { presentationRevision?: number }
+    previewSources: PreviewSources
     inline?: InlineEditing
     onFilesDragOver?: (event: DragEvent) => void
     onFilesDrop?: (event: DragEvent) => void
@@ -70,19 +74,20 @@
     link: (a: string, b: string) => void
   } = $props()
   let canvas: HTMLCanvasElement, host: HTMLDivElement
+  const maxZoom = 12
+  const maxOverviewZoom = 1.2
   let zoom = $state(1),
     x = 0,
     y = 0,
-    w = 0,
-    h = 0,
+    w = $state(0),
+    h = $state(0),
     raf = 0,
     alive = false
   let flow = $state(true)
   let showNames = $state(false)
   let spaceHeld = false
   const captionHeight = $derived(showNames ? Math.min(21, zoom * 88) : 0)
-  let focused = $state(untrack(() => project.type === 'resume')),
-    autoFit = true
+  let autoFit = true
   let previewWidth = $state(0)
   // Keep the latest local drop visible until its write settles, including through SSE echoes.
   const pendingDrops = new Map<string, Card>()
@@ -205,12 +210,11 @@
   const selectedCard = $derived(byId.get(selected) ?? slide)
   const previewSize = $derived(getPageFormat(project, selectedCard))
   const slideMatchesSelection = $derived(
-    slide.id === selected &&
+    selectedCard && slide?.id === selected &&
       slide.version === selectedCard.version &&
       slide.presentationRevision === (selectedCard.previewRevision ?? project.revision)
   )
-  type LiveNode = PreviewRequest & { x: number; y: number; width: number; height: number; opacity: number }
-  const previews = new PreviewSources()
+  type LiveNode = PreviewRequest & { x: number; y: number; width: number; height: number; opacity: number; paintIndex: number }
   let liveNodes = $state.raw<LiveNode[]>([])
   const overlayReady = new Set<string>()
   type CanvasWithHtml = CanvasRenderingContext2D & {
@@ -237,20 +241,31 @@
     }
   }
   function syncLiveNodes(next: LiveNode[]) {
-    const keys = new Set(next.map(({ key }) => key))
-    for (const key of overlayReady) if (!keys.has(key)) overlayReady.delete(key)
-    for (const key of nativeFrames.keys()) if (!keys.has(key)) nativeFrames.delete(key)
-    for (const key of nativeRejected) if (!keys.has(key)) nativeRejected.delete(key)
-    previews.update(project.id, next, {
-      pageId: selected,
-      slide: slideMatchesSelection ? slide as PresentationSlide : undefined
-    }, schedule)
-    if (next.length === liveNodes.length && next.every((node, i) => {
+    // Moving an iframe in the DOM reloads its document. Only the canvas paint order
+    // and the fallback's stacking order should follow selection.
+    const entering = new Map(next.map((item) => [item.key, item]))
+    const mounted: LiveNode[] = []
+    for (const { key } of liveNodes) {
+      const item = entering.get(key)
+      if (!item) continue
+      mounted.push(item)
+      entering.delete(key)
+    }
+    const sameKeys = mounted.length === liveNodes.length && !entering.size
+    if (!sameKeys) {
+      mounted.push(...entering.values())
+      const keys = new Set(next.map(({ key }) => key))
+      for (const key of overlayReady) if (!keys.has(key)) overlayReady.delete(key)
+      for (const key of nativeFrames.keys()) if (!keys.has(key)) nativeFrames.delete(key)
+      for (const key of nativeRejected) if (!keys.has(key)) nativeRejected.delete(key)
+      previewSources.updateVisible(mounted)
+    }
+    if (sameKeys && mounted.every((node, i) => {
       const previous = liveNodes[i]
-      return node.key === previous.key && node.x === previous.x && node.y === previous.y &&
-        node.width === previous.width && node.height === previous.height && node.opacity === previous.opacity
+      return node.x === previous.x && node.y === previous.y && node.width === previous.width &&
+        node.height === previous.height && node.opacity === previous.opacity && node.paintIndex === previous.paintIndex
     })) return
-    liveNodes = next
+    liveNodes = mounted
   }
   function sizeOf(card: Card) {
     return sizes.get(card.id) ?? artboardSize(project, card)
@@ -258,6 +273,28 @@
   let indices = $derived(new Map(project.order.map((id, i) => [id, i + 1])))
   const stackByRepresentative = $derived(new Map(collapsedStacks.map((stack) => [stack.pageIds[0], stack])))
   const visibleCards = $derived(project.pages.filter((c) => (representatives.get(c.id) ?? c.id) === c.id))
+  type Bounds = { left: number; top: number; right: number; bottom: number }
+  function boundsOf(cards: Card[]): Bounds {
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
+    for (const card of cards) {
+      const { width, height } = sizeOf(card)
+      left = Math.min(left, card.x)
+      top = Math.min(top, card.y)
+      right = Math.max(right, card.x + width)
+      bottom = Math.max(bottom, card.y + height)
+    }
+    return { left, top: top - 36, right, bottom }
+  }
+  const overviewBounds = $derived(visibleCards.length ? boundsOf(visibleCards) : undefined)
+  function fitZoom({ left, top, right, bottom }: Bounds) {
+    const extra = groupLayout.regions.length ? 56 : 0
+    return Math.min(Math.max(1, w - 72) / (right - left), Math.max(1, h - 105 - extra) / (bottom - top))
+  }
+  const overviewZoom = $derived(w && h && overviewBounds ? Math.min(maxOverviewZoom, fitZoom(overviewBounds)) : maxOverviewZoom)
+  const minZoom = $derived(overviewZoom / 3)
+  function clampZoom(value: number) {
+    return Math.max(minZoom, Math.min(maxZoom, value))
+  }
   const thumbnails = new BoardThumbnails()
   let frames = $state.raw<GroupFrame[]>([])
   let preview = $state.raw<{ drop: GroupDrop; draft: Project; slot: Card }>()
@@ -356,6 +393,7 @@
     if (queuedMove && drag) move(queuedMove)
     queuedMove = undefined
     raf = 0
+    if (!w || !h) return
     if (motion.advance()) schedule()
     if (camera) {
       const t = Math.min(1, (performance.now() - camera.start) / 205)
@@ -369,7 +407,7 @@
     if (focused) {
       const card = byId.get(selected)
       if (card) centerPreview(card)
-    }
+    } else zoomAt(clampZoom(zoom), w / 2, h / 2)
     const ctx = canvas.getContext('2d')!,
       ratio = canvas.width / w
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
@@ -525,15 +563,13 @@
       const visibleWidth = (Math.min(right, c.x + width) - Math.max(left, c.x)) * zoom
       const visibleHeight = (Math.min(bottom, c.y + height) - Math.max(top, c.y)) * zoom
       if (visibleWidth < 64 || visibleHeight < 36) return []
-      const key = `${c.id}:${c.version}:${c.previewKey ?? ''}`
+      const request = previewRequest(c, project.revision)
       const thumb = thumbnailSize(project, c)
       const edge = Math.max(width, height) * zoom * ratio
       // Hysteresis keeps loaded frames during small changes around the thumbnail's resolution.
-      if (edge <= Math.max(thumb.width, thumb.height) * (currentKeys.has(key) ? 0.9 : 1)) return []
+      if (edge <= Math.max(thumb.width, thumb.height) * (currentKeys.has(request.key) ? 0.9 : 1)) return []
       return [{
-        key,
-        pageId: c.id,
-        revision: c.previewRevision ?? project.revision,
+        ...request,
         x: x + c.x * zoom,
         y: y + c.y * zoom,
         width: width * zoom,
@@ -542,11 +578,11 @@
       }]
     })
     // Keep the cost of laying out slides and running their scripts independent of board size.
-    candidates.sort((a, b) => b.area - a.area)
+    candidates.sort((a, b) => b.area - a.area || a.pageId.localeCompare(b.pageId))
     const prominent = new Map(candidates.slice(0, 4).map((item) => [item.pageId, item]))
     const nextLiveNodes: LiveNode[] = []
     thumbnails.begin(zoom * ratio, drawOrder.length)
-    for (const original of drawOrder) {
+    for (const [paintIndex, original] of drawOrder.entries()) {
       const c = node(original)
       const { width, height } = sizeOf(c)
       const portX = width * 0.76
@@ -563,7 +599,7 @@
       if (preview?.drop.pageId === c.id) ctx.globalAlpha = 0.8
       if (!idx && !active) ctx.globalAlpha = flow && branchIds.has(c.id) ? 0.82 : 0.53
       const detail = prominent.get(c.id)
-      if (detail) nextLiveNodes.push({ ...detail, opacity: ctx.globalAlpha })
+      if (detail) nextLiveNodes.push({ ...detail, opacity: ctx.globalAlpha, paintIndex })
       if (detail && overlayReady.has(detail.key)) {
         // Reveal the HTML under the canvas while drawing the outline and ports on top.
         ctx.clearRect(0, 0, width, height)
@@ -632,7 +668,7 @@
   }
   function centerPreview(card: Card) {
     const { width, height } = sizeOf(card)
-    previewWidth = Math.max(1, Math.min(w - Math.min(96, w * 0.1), ((h - 96) * width) / height))
+    previewWidth = Math.max(1, Math.min(w - Math.min(96, w * 0.1), ((h - 96) * width) / height, width * maxZoom))
     zoom = previewWidth / width
     x = w / 2 - (card.x + width / 2) * zoom
     y = h / 2 - 16 - (card.y + height / 2) * zoom
@@ -670,18 +706,14 @@
       schedule()
       return
     }
-    const xs = cards.map((c) => c.x),
-      ys = cards.map((c) => c.y)
-    const l = Math.min(...xs),
-      t = Math.min(...ys) - 36,
-      r = Math.max(...cards.map((card) => card.x + sizeOf(card).width)),
-      b = Math.max(...cards.map((card) => card.y + sizeOf(card).height))
-    const extra = groupLayout.regions.length ? 56 : 0
-    const nextZoom = Math.max(
-      0.001,
-      Math.min(all ? 1.2 : 12, (w - 72) / (r - l), (h - 105 - extra) / (b - t))
-    )
-    const to = { x: (w - (r + l) * nextZoom) / 2, y: (h - 36 - (b + t) * nextZoom) / 2, zoom: nextZoom }
+    const bounds = all ? overviewBounds! : boundsOf(cards)
+    const { left, top, right, bottom } = bounds
+    const nextZoom = all ? overviewZoom : clampZoom(fitZoom(bounds))
+    const to = {
+      x: (w - (right + left) * nextZoom) / 2,
+      y: (h - 36 - (bottom + top) * nextZoom) / 2,
+      zoom: nextZoom
+    }
     if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches)
       camera = { start: performance.now(), x, y, zoom, to }
     else {
@@ -692,14 +724,19 @@
     schedule()
   }
   function scale(factor: number, cx = w / 2, cy = h / 2) {
+    const next = clampZoom(zoom * factor)
+    if (!focused && next === zoom) return
     focused = false
     autoFit = false
     camera = undefined
-    const next = Math.max(0.001, Math.min(12, zoom * factor))
+    zoomAt(next, cx, cy)
+    schedule()
+  }
+  function zoomAt(next: number, cx: number, cy: number) {
+    if (next === zoom) return
     x = cx - ((cx - x) * next) / zoom
     y = cy - ((cy - y) * next) / zoom
     zoom = next
-    schedule()
   }
   function point(e: Pick<MouseEvent, 'offsetX' | 'offsetY'>) {
     return { x: (e.offsetX - x) / zoom, y: (e.offsetY - y) / zoom }
@@ -1092,7 +1129,6 @@
   $effect(() => {
     project.revision
     selected
-    slide
     selectedIds
     selecting
     flow
@@ -1144,7 +1180,7 @@
       host.removeEventListener('wheel', wheel)
       canvas.removeEventListener('paint', refreshNativePreview)
       thumbnails.clear()
-      previews.clear()
+      previewSources.updateVisible([])
     }
   })
 </script>
@@ -1158,23 +1194,32 @@
 
 <div class="board" bind:this={host}>
   {#if !focused}
-    {#each liveNodes as item (item.key)}
-      {@const content = previews.active.get(item.key)}
-      {#if content && !useCanvasHtml(item.key, content)}
-        <div class="board-preview" inert style:left={item.x + 'px'} style:top={item.y + 'px'}
-          style:width={item.width + 'px'} style:height={item.height + 'px'} style:opacity={item.opacity}>
-        <Preview
-          slide={content}
-          size={getPageFormat(project, content)}
-          onRender={(ready) => {
-            if (ready) overlayReady.add(item.key)
-            else overlayReady.delete(item.key)
-            schedule()
-          }}
-        />
-        </div>
-      {/if}
-    {/each}
+    <div class="board-previews" inert>
+      {#each liveNodes as item (item.key)}
+        {@const content = previewSources.active.get(item.key)}
+        {#if content && !useCanvasHtml(item.key, content)}
+          {@const size = getPageFormat(project, content)}
+          <div
+            class="board-preview"
+            style:width={size.width + 'px'}
+            style:height={size.height + 'px'}
+            style:transform={`translate(${item.x}px, ${item.y}px) scale(${item.width / size.width}, ${item.height / size.height})`}
+            style:opacity={item.opacity}
+            style:z-index={item.paintIndex}
+          >
+            <Preview
+              slide={content}
+              {size}
+              onRender={(ready) => {
+                if (ready) overlayReady.add(item.key)
+                else overlayReady.delete(item.key)
+                schedule()
+              }}
+            />
+          </div>
+        {/if}
+      {/each}
+    </div>
   {/if}
   <canvas
     aria-label={m.editor_board()}
@@ -1204,7 +1249,7 @@
   >
     {#if !focused}
       {#each liveNodes as item (item.key)}
-        {@const content = previews.active.get(item.key)}
+        {@const content = previewSources.active.get(item.key)}
         {#if content && useCanvasHtml(item.key, content)}
           <CanvasSlidePreview slide={content} size={getPageFormat(project, content)} onRender={(element, ready) => {
             if (!element.isConnected) return
@@ -1219,10 +1264,10 @@
   {#if !focused && frames.length}
     <GroupLabels {frames} grab={down} activeGroupId={layoutProject.activeGroupId} {switchGroup} />
   {/if}
-  {#if focused && selected === slide.id && (inline?.saving || slideMatchesSelection)}
+  {#if focused && selected === slide?.id && (inline?.saving || slideMatchesSelection)}
     <div class="focused" style:width={previewWidth + 'px'} style:aspect-ratio={`${previewSize.width} / ${previewSize.height}`}>
       {#key slide.id}
-        <Preview {slide} {inline} size={previewSize} {onFilesDragOver} {onFilesDrop} />
+        <Preview {slide} {inline} size={previewSize} revealWhenReady {onFilesDragOver} {onFilesDrop} />
       {/key}
     </div>
   {/if}
@@ -1248,6 +1293,8 @@
       <span class="divider"></span>
       <BoardZoom
         {zoom}
+        {minZoom}
+        {maxZoom}
         {scale}
         {fit}
         {fitSelection}
@@ -1289,9 +1336,16 @@
     outline: 2px solid #17181a38;
     outline-offset: -2px;
   }
+  .board-previews {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+  }
   .board-preview {
     position: absolute;
-    pointer-events: none;
+    inset: 0 auto auto 0;
+    transform-origin: 0 0;
   }
   .focused {
     position: absolute;

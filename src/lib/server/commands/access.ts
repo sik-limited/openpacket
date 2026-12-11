@@ -4,7 +4,10 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { Profile } from '../../tools'
 import { OperationError } from './errors'
 
-const localSession = randomBytes(32).toString('hex')
+// Vite can reload this module while the local browser is still using its cookie.
+const localSessionKey = Symbol.for('openpacket.local-editor-session')
+const localSessionStore = globalThis as typeof globalThis & { [localSessionKey]?: string }
+const localSession = localSessionStore[localSessionKey] ??= randomBytes(32).toString('hex')
 
 export function localEditorSession() {
   return process.env.OPENPACKET_ADMIN_TOKEN || process.env.OPENPACKET_EDITOR_TOKEN ? undefined : localSession

@@ -229,6 +229,10 @@ test('zoom uses native canvas HTML when available and preserves drag and the san
 test('zoom renders an unselected slide and reuses its preview when zooming back in', async () => {
   let project = await call('create_project', { title: '대지 미리보기' })
   const projectId = project.id
+  project = await call('patch_page', {
+    projectId, pageId: project.order[0], expectedRevision: project.revision,
+    operations: [{ op: 'set', part: 'html', text: '<h1>First slide source only</h1>' }]
+  })
   project = await call('add_page', {
     projectId,
     expectedRevision: project.revision,
@@ -238,17 +242,26 @@ test('zoom renders an unselected slide and reuses its preview when zooming back 
   const [first, second] = project.order
   const page = await browser.newPage({ locale: 'ko-KR', viewport: { width: 1300, height: 900 } })
   let requests = 0
+  let totalRequests = 0
   page.on('request', (request) => {
-    if (isCommand(request, 'get_presentation_page') && request.postDataJSON().args.pageId === second) requests++
+    if (!isCommand(request, 'get_presentation_page')) return
+    totalRequests++
+    if (request.postDataJSON().args.pageId === second) requests++
   })
   try {
-    await page.goto(`${origin}/p/${projectId}`)
+    const response = await page.goto(`${origin}/p/${projectId}`)
+    assert.ok(!(await response.text()).includes('First slide source only'))
     await page.waitForFunction(() => document.querySelector('main canvas')?.width > 300)
     const canvas = await page.locator('main canvas').boundingBox()
     const width = 372 + 294
     const zoom = Math.min(1.2, (canvas.width - 72) / width, (canvas.height - 105) / (165.375 + 36))
     const x = canvas.x + (canvas.width - width * zoom) / 2 + (372 + 147) * zoom
     const y = canvas.y + canvas.height / 2 - 18 + 18 * zoom
+    await page.mouse.click(x, y)
+    await page.locator(`#slide-${second}[aria-current=true]`).waitFor()
+    await page.mouse.click(x - 372 * zoom, y)
+    await page.locator(`#slide-${first}[aria-current=true]`).waitFor()
+    assert.equal(totalRequests, 0)
     const heading = page.frameLocator('main iframe').getByText('선택하지 않은 슬라이드', { exact: true })
     const zoomToSecond = async () => {
       await page.mouse.move(x, y)
@@ -262,6 +275,170 @@ test('zoom renders an unselected slide and reuses its preview when zooming back 
     await page.locator('main iframe').first().waitFor({ state: 'detached' })
     await zoomToSecond()
     assert.equal(requests, 1)
+  } finally {
+    await page.close()
+  }
+})
+
+for (const script of ['', "document.querySelector('h1').dataset.ready = 'true'"]) {
+  test(`selecting enlarged nodes keeps ${script ? 'scripted' : 'static'} preview documents mounted`, async () => {
+    let project = await call('create_project', { title: '연속 미리보기' })
+    const projectId = project.id
+    const first = project.order[0]
+    project = await call('patch_page', {
+      projectId, pageId: first, expectedRevision: project.revision,
+      operations: [
+        { op: 'set', part: 'html', text: '<h1>First preview</h1>' },
+        { op: 'set', part: 'js', text: script }
+      ]
+    })
+    project = await call('add_page', {
+      projectId, expectedRevision: project.revision,
+      title: '두 번째 장', html: '<h1>Second preview</h1>', js: script
+    })
+    const second = project.order[1]
+    const page = await browser.newPage({
+      locale: 'ko-KR', viewport: { width: 1300, height: 900 }, deviceScaleFactor: 2
+    })
+    let requests = 0
+    page.on('request', (request) => {
+      if (isCommand(request, 'get_presentation_page')) requests++
+    })
+    try {
+      await page.addInitScript(() => {
+        const prototype = CanvasRenderingContext2D.prototype
+        const draw = prototype.drawElementImage
+        if (!draw) return
+        prototype.drawElementImage = function (element, ...args) {
+          const result = draw.call(this, element, ...args)
+          if (element instanceof HTMLIFrameElement)
+            window.lastCanvasPreview = element.contentDocument.querySelector('h1')?.textContent
+          return result
+        }
+      })
+      await page.goto(`${origin}/p/${projectId}`)
+      await page.waitForFunction(() => document.querySelector('main canvas')?.width > 300)
+      const canvas = page.locator('main canvas')
+      const box = await canvas.boundingBox()
+      const native = !script && (await canvas.getAttribute('content')) === 'drawable'
+      const selector = native ? 'main canvas iframe' : '.board-preview iframe'
+      const frames = page.locator(selector)
+      await frames.nth(1).waitFor()
+      for (let index = 0; index < 2; index++)
+        await page.frameLocator(selector).nth(index).locator(script ? 'h1[data-ready]' : 'h1').waitFor()
+      if (native) await page.waitForFunction(() => window.lastCanvasPreview === 'First preview')
+      await page.evaluate(() => {
+        window.removedPreviewFrames = 0
+        new MutationObserver((records) => {
+          for (const record of records)
+            for (const node of record.removedNodes)
+              if (node instanceof Element)
+                window.removedPreviewFrames += node.matches('iframe') ? 1 : node.querySelectorAll('iframe').length
+        }).observe(document.querySelector('main .board'), { childList: true, subtree: true })
+      })
+      const initialRequests = requests
+      const zoom = 1.2
+      const left = box.x + (box.width - (372 + 294) * zoom) / 2
+      const y = box.y + box.height / 2 - 18 + 18 * zoom
+      for (const [id, x, title] of [
+        [second, 372 + 147, 'Second preview'],
+        [first, 147, 'First preview'],
+        [second, 372 + 147, 'Second preview']
+      ]) {
+        await page.mouse.click(left + x * zoom, y)
+        await page.locator(`#slide-${id}[aria-current=true]`).waitFor()
+        if (native) await page.waitForFunction((title) => window.lastCanvasPreview === title, title)
+        else await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      }
+      assert.equal(await page.evaluate(() => window.removedPreviewFrames), 0)
+      assert.equal(await frames.count(), 2)
+      assert.equal(requests, initialRequests)
+    } finally {
+      await page.close()
+    }
+  })
+}
+
+test('focused slide leaves the canvas visible until its HTML is ready', async () => {
+  let project = await call('create_project', { title: '준비된 뒤 미리보기 표시' })
+  const projectId = project.id
+  project = await call('patch_page', {
+    projectId, pageId: project.order[0], expectedRevision: project.revision,
+    operations: [
+      { op: 'set', part: 'html', text: '<h1>Preparing preview</h1>' },
+      {
+        op: 'set', part: 'js',
+        text: "window.portfolioReady = new Promise((resolve) => { window.finishPreview = resolve }); document.querySelector('h1').dataset.waiting = 'true'"
+      }
+    ]
+  })
+  const page = await browser.newPage({ locale: 'ko-KR', viewport: { width: 1300, height: 900 } })
+  try {
+    await page.goto(`${origin}/p/${projectId}`)
+    await page.waitForFunction(() => document.querySelector('main canvas')?.width > 300)
+    await page.getByTitle('선택한 슬라이드에 맞춤').click()
+    const frame = page.locator('.focused iframe')
+    await page.locator('.focused .page[inert]').waitFor({ state: 'attached' })
+    const heading = page.frameLocator('.focused iframe').locator('h1[data-waiting]')
+    await heading.waitFor({ state: 'attached' })
+    assert.equal(await frame.evaluate((element) => getComputedStyle(element.parentElement).opacity), '0')
+    await heading.evaluate((element) => element.ownerDocument.defaultView.finishPreview())
+    await page.waitForFunction(() => {
+      const frame = document.querySelector('.focused iframe')
+      return frame && getComputedStyle(frame.parentElement).opacity === '1'
+    })
+  } finally {
+    await page.close()
+  }
+})
+
+test('the board zooms out to one third of its bounds fit and caps wheel zoom-in', async () => {
+  let project = await call('create_project', { title: '배율 제한' })
+  const projectId = project.id
+  project = await call('add_page', { projectId, expectedRevision: project.revision, title: '끝 장' })
+  let farX = 4000
+  project = await call('move_page', {
+    projectId, pageId: project.order[1], expectedRevision: project.revision, x: farX, y: 0
+  })
+  const page = await browser.newPage({ locale: 'ko-KR', viewport: { width: 1300, height: 900 } })
+  try {
+    await page.goto(`${origin}/p/${projectId}`)
+    const canvas = page.locator('main canvas')
+    await page.waitForFunction(() => document.querySelector('main canvas')?.width > 300)
+    const zoomIn = button(page, '확대'), zoomOut = button(page, '축소')
+    const percent = page.locator('.zoom .percent')
+    async function expectZoom(divisor = 1) {
+      const width = (await canvas.boundingBox()).width
+      const fit = Math.round(100 * (width - 72) / (farX + 294) / divisor)
+      await percent.getByText(`${fit}%`, { exact: true }).waitFor()
+      assert.equal(await zoomOut.isDisabled(), divisor > 1)
+    }
+    await expectZoom()
+    const box = await canvas.boundingBox()
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.wheel(0, -8000)
+    await percent.getByText('1200%', { exact: true }).waitFor()
+    assert.equal(await zoomIn.isDisabled(), true)
+    await page.mouse.wheel(0, 8000)
+    await expectZoom(3)
+    farX = 8000
+    await call('move_page', {
+      projectId, pageId: project.order[1], expectedRevision: project.revision, x: farX, y: 0
+    })
+    const width = (await canvas.boundingBox()).width
+    await page.waitForFunction((min) => {
+      const out = document.querySelector('.zoom button')
+      return out && !out.disabled && Number(document.querySelector('.zoom .percent span').textContent.replace('%','')) > min
+    }, Math.round(100 * (width - 72) / (farX + 294) / 3))
+    await page.mouse.wheel(0, 8000)
+    await expectZoom(3)
+    await page.getByRole('button', { name: '전체 맞춤' }).click()
+    await expectZoom()
+    await button(page, '그룹 관리').click()
+    const dialog = page.getByRole('dialog')
+    await dialog.waitFor()
+    assert.equal(await dialog.getByText('그룹별 문구와 공통 값').count(), 0)
+    assert.equal(await dialog.getByRole('button', { name: '새 그룹' }).count(), 1)
   } finally {
     await page.close()
   }
@@ -390,9 +567,10 @@ test('inspector only edits title and notes and library bulk add keeps the existi
     await button(page, '목차').click()
     await page.locator('.library').click()
     assert.equal(await page.getByText('보관된 장만 보기').count(), 0)
-    const result = page.waitForResponse((r) => isCommand(r.request(), 'search_memory') && r.ok())
+    const result = page.waitForResponse((r) => isCommand(r.request(), 'search_memory'))
     await page.getByLabel('위키 검색').fill('그룹 사례 4')
-    await result
+    const searchResponse = await result
+    assert.ok(searchResponse.ok(), await searchResponse.text())
     await page.locator('.lookup').first().waitFor()
     const before = await page.locator('.lookup').allTextContents()
     const extra = before
@@ -520,11 +698,10 @@ test('ELK worker loads on demand, arranges just the chosen slides once, persists
     await button(page, '자동 정렬').click()
     assert.equal(workers.length, 0)
     await button(page, '세로').click()
-    const save = page.waitForResponse((r) => isCommand(r.request(), 'move_pages') && r.ok(), {
-      timeout: 10000
-    })
+    const save = page.waitForResponse((r) => isCommand(r.request(), 'move_pages'))
     await button(page, '2장 정렬').click()
-    await save
+    const layoutResponse = await save
+    assert.ok(layoutResponse.ok(), await layoutResponse.text())
     await page.getByRole('region', { name: '자동 정렬' }).waitFor({ state: 'hidden' })
     assert.ok(workers.some((url) => url.includes('elk-worker')))
     await page.reload()
@@ -542,12 +719,13 @@ test('ELK worker loads on demand, arranges just the chosen slides once, persists
     const z = Math.min(1.2, (canvas.width - 72) / w, (canvas.height - 105) / h)
     const x = canvas.x + (canvas.width - w * z) / 2 + (b.x + 140) * z
     const y = canvas.y + (canvas.height - 36 - h * z) / 2 + (b.y + 36 + 80) * z
-    const drag = page.waitForResponse((r) => isCommand(r.request(), 'move_page') && r.ok(), { timeout: 6000 })
+    const drag = page.waitForResponse((r) => isCommand(r.request(), 'move_page'))
     await page.mouse.move(x, y)
     await page.mouse.down()
     await page.mouse.move(x + 26, y + 15, { steps: 5 })
     await page.mouse.up()
-    await drag
+    const moveResponse = await drag
+    assert.ok(moveResponse.ok(), await moveResponse.text())
     const final = await call('get_project', { projectId })
     assert.notEqual(final.pages[2].x, b.x)
     assert.deepEqual(final.order, p.order)

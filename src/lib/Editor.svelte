@@ -2,7 +2,6 @@
   import { page as routePage } from '$app/state'
   import { workspaceFromUrl, workspaceUrl } from '#lib/workspace-url.ts'
   import { m } from '#lib/paraglide/messages.js'
-  import { previewAssets } from './domains/library/preview-assets'
   import { beforeNavigate, goto } from '$app/navigation'
   import { onMount, untrack, tick } from 'svelte'
   import {
@@ -31,6 +30,7 @@
   import type { RailEdit } from './domains/sequences/rail-drop'
   import SlideRail from './domains/sequences/ui/SlideRail.svelte'
   import { transferGroupPage, type GroupDrop } from './domains/board/model/group-transfer'
+  import { PreviewSources, previewRequest } from './domains/board/preview-sources'
   import Board from './Board.svelte'
   import Actions from './Actions.svelte'
   import ProjectSettings from './ProjectSettings.svelte'
@@ -39,11 +39,13 @@
   import { applyFontOperation, insertMediaOperation, type ProjectAsset } from './domains/library/asset-snippets'
   import Info, { type InfoDraft } from './Info.svelte'
   import { SvelteMap } from 'svelte/reactivity'
-  let { initial, first }: { initial: Project; first: Slide & Card } = $props()
+  let { initial }: { initial: Project } = $props()
+  const previewSources = new PreviewSources(untrack(() => initial.id))
   let p = $state.raw(untrack(() => initial)),
-    preview = $state.raw<Slide & Card & { presentationRevision?: number }>(untrack(() => first))
+    preview = $state.raw<Slide & Card & { presentationRevision?: number }>()
   let previewError = $state('')
-  let id = $state(untrack(() => first.id)),
+  let id = $state(untrack(() => initial.order[0])),
+    focused = $state(untrack(() => initial.type === 'resume')),
     left = $state(true),
     right = $state(false),
     online = $state(true)
@@ -158,6 +160,7 @@
       clearTimeout(t)
       clearTimeout(autosave)
       clearTimeout(dragFeedback)
+      previewSources.clear()
       off()
     }
   })
@@ -184,21 +187,18 @@
       leave()
     }
   })
-  const previewRevision = $derived(selected?.previewRevision ?? p.revision)
+  // React to the content identity even when a project update replaces the card object.
+  const selectionPreviewKey = $derived(selected && previewRequest(selected, p.revision).key)
+  const needsSelectedSlide = $derived(focused || right)
   const projectId = $derived(p.id)
   $effect(() => {
-    const revision = previewRevision,
-      pageId = id,
-      requestedProject = projectId
-    const controller = new AbortController()
     previewError = ''
-    api<Slide & Card & { presentationRevision: number }>(
-      'get_presentation_page',
-      { projectId: requestedProject, pageId, revision },
-      false,
-      controller.signal
-    )
-      .then((value) => previewAssets(requestedProject, value, controller.signal))
+    if (!needsSelectedSlide || !selectionPreviewKey) return
+    const request = untrack(() => previewRequest(selected, p.revision))
+    const { pageId } = request
+    const requestedProject = projectId
+    const controller = new AbortController()
+    untrack(() => previewSources.load(request, controller.signal))
       .then((value) => {
         if (!controller.signal.aborted) preview = value
       })
@@ -343,14 +343,16 @@
   }
   function editText(key: string, text: string) {
     const draft = drafts.get(id)
-    if (preview.id !== id || (!draft && preview.version !== selected.version)) return
+    if (preview?.id !== id || (!draft && preview.version !== selected.version)) return
     const { version, title, notes } = draft ?? preview
     updateDraft(id, { version, title, notes, edits: { ...draft?.edits, [key]: text } })
   }
   function editInfo(value?: InfoDraft) {
     const draft = drafts.get(id)
     if (!draft?.edits || draft.version !== selected.version) return updateDraft(id, value)
-    const { version, title, notes } = value ?? preview
+    const info = value ?? preview
+    if (!info) return
+    const { version, title, notes } = info
     updateDraft(id, { version, title, notes, edits: draft.edits })
   }
   function updateDraft(pageId: string, draft?: PageDraft) {
@@ -390,7 +392,7 @@
         })
         const version = next.pages.find((card) => card.id === pageId)!.version
         if (draft.edits) savedTextVersion = version
-        if (preview.id === pageId && preview.version === draft.version)
+        if (preview?.id === pageId && preview.version === draft.version)
           preview = { ...preview, title, notes: draft.notes, version, presentationRevision: next.revision }
         // A newer keystroke during the request belongs to the version we just wrote.
         const latest = drafts.get(pageId)
@@ -713,6 +715,7 @@
         groupLayout={boardRegions}
         railPreviewId={railEdit?.pageId}
         bind:this={board}
+        bind:focused
         context={(anchor, key) => slideMenu.open(anchor, key)}
         bind:selecting
         bind:selectedIds
@@ -722,6 +725,7 @@
         selected={id}
         {select}
         slide={preview}
+        {previewSources}
         onFilesDragOver={assetDragOver}
         onFilesDrop={assetDrop}
         inline={p.type === 'resume'
@@ -769,7 +773,7 @@
         <button class="icon close-info" aria-label={m.editor_close_info()} onclick={() => (right = false)}>
           <X size={16} />
         </button>
-        {#if preview.id === id && selected}
+        {#if preview?.id === id && selected}
           <Info
             slide={preview}
             draft={drafts.get(id)}

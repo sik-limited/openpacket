@@ -12,7 +12,6 @@
   import ChangeReview from './domains/review/ui/ChangeReview.svelte'
   import ExportDialog from './domains/delivery/ui/ExportDialog.svelte'
   import AppliedRules from './domains/sequences/ui/AppliedRules.svelte'
-  import PresentationSettings from './domains/sequences/ui/PresentationSettings.svelte'
   import SubmissionList from './domains/delivery/ui/SubmissionList.svelte'
   import { saveDownload } from './domains/delivery/download'
   import ArchiveAction from './domains/library/ui/ArchiveAction.svelte'
@@ -47,7 +46,6 @@
     query = $state('')
   let name = $state('')
   let mode = $state<'new' | 'rename' | 'remove' | 'copy' | ''>('')
-  let presentationDetails = $state(false)
   let target = $state<SlideGroup>()
   const relations = $derived(
     Object.entries(p.dependencies ?? {}).flatMap(([pageId, links]) =>
@@ -415,12 +413,6 @@
             </div>
           </details>
         {/if}
-        <details class="relations" bind:open={presentationDetails}>
-          <summary>{m.editor_group_values()}</summary>
-          {#if presentationDetails}
-            <div class="scroll"><PresentationSettings project={p} pageId={id} {write} /></div>
-          {/if}
-        </details>
         <button class="primary" onclick={() => manageGroup('new')}>
           <Plus size={16} />{m.gallery_new_group()}
         </button>

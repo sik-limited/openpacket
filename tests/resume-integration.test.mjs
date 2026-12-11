@@ -179,16 +179,17 @@ test('artboard presets, local overrides, live resizing, and export pixel counts 
   await dialog.waitFor({ state: 'hidden' })
   await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Project settings')
   await button('Manage groups').click()
-  await dialog.getByText('Group text and shared values', { exact: true }).click()
-  await dialog.getByLabel('Key', { exact: true }).fill('contact')
-  await dialog.getByLabel('Value', { exact: true }).fill('contact@example.test')
-  const valueSaved = page.waitForResponse((r) => isCommand(r.request(), 'set_common_value') && r.ok())
-  await dialog.getByRole('button', { name: 'Save shared value', exact: true }).click()
-  await valueSaved
-  assert.equal((await read()).commonValues.contact.value, 'contact@example.test')
+  await dialog.waitFor()
+  assert.equal(await dialog.getByText('Group text and shared values', { exact: true }).count(), 0)
   await page.keyboard.press('Escape')
   await dialog.waitFor({ state: 'hidden' })
-  const initial = await read()
+  const initial = await call('set_common_value', {
+    projectId,
+    expectedRevision: (await read()).revision,
+    key: 'contact',
+    value: 'contact@example.test'
+  })
+  assert.equal(initial.commonValues.contact.value, 'contact@example.test')
   await page.locator('#slide-' + initial.order[0]).click()
   await preview(1920, 1080)
   const p = await call('add_page', { projectId, expectedRevision: initial.revision, title: 'Print' })

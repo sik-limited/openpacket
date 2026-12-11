@@ -2,7 +2,7 @@
   import { Check, ChevronDown, Pencil, Plus } from '@lucide/svelte'
   import { tick, untrack } from 'svelte'
   import Dialog from '#lib/Dialog.svelte'
-  import { api, getWorkspaceSelection, switchWorkspace } from '#lib/client.ts'
+  import { api, getWorkspaceCatalog, switchWorkspace, withWorkspaceSession } from '#lib/client.ts'
   import { m } from '#lib/paraglide/messages.js'
   import type { Workspace } from '#lib/workspace-url.ts'
 
@@ -21,29 +21,23 @@
   let invalidName = $state(false)
   let switchError = $state('')
   let connectionId = $state<string>()
-  let refreshRequest = 0
   const currentName = $derived(workspaces?.find((workspace) => workspace.id === current.id)?.name ?? current.name)
   const connectionName = $derived(workspaces?.find((workspace) => workspace.id === connectionId)?.name)
 
   async function refresh(event: ToggleEvent) {
-    if (event.newState !== 'open' || busy || switching) return
-    const request = ++refreshRequest
+    if (event.newState !== 'open' || busy || switching || refreshing) return
     refreshing = true
     switchError = ''
-    connectionId = undefined
     try {
-      const [result, connection] = await Promise.all([
-        api<{ currentId: string; workspaces: Workspace[] }>('list_workspaces'),
-        getWorkspaceSelection()
-      ])
-      if (request === refreshRequest && result.currentId === current.id) {
+      const result = await withWorkspaceSession(getWorkspaceCatalog)
+      if (result.currentId === current.id) {
         workspaces = result.workspaces
-        connectionId = connection.id
+        connectionId = result.selectedId
       }
     } catch (cause) {
-      if (request === refreshRequest) switchError = cause instanceof Error ? cause.message : m.app_request_failed()
+      switchError = cause instanceof Error ? cause.message : m.app_request_failed()
     } finally {
-      if (request === refreshRequest) refreshing = false
+      refreshing = false
     }
   }
 
@@ -72,7 +66,7 @@
     switching = true
     switchError = ''
     try {
-      await switchWorkspace(id)
+      await withWorkspaceSession(() => switchWorkspace(id))
       connectionId = id
     } catch (cause) {
       switchError = cause instanceof Error ? cause.message : m.workspace_switch_failed()
@@ -94,12 +88,12 @@
     invalidName = false
     try {
       if (mode === 'create') {
-        const created = await api<Workspace>('create_workspace', { name: next })
+        const created = await withWorkspaceSession(() => api<Workspace>('create_workspace', { name: next }))
         workspaces = [...(workspaces ?? []), created]
         close()
         await goToWorkspace(created.id)
       } else {
-        const updated = await api<Workspace>('rename_workspace', { name: next })
+        const updated = await withWorkspaceSession(() => api<Workspace>('rename_workspace', { name: next }))
         workspaces = workspaces?.map((workspace) => workspace.id === updated.id ? updated : workspace) ?? null
         close()
       }

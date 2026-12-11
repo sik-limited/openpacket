@@ -4,6 +4,8 @@
 
   let {
     zoom,
+    minZoom,
+    maxZoom,
     selecting,
     canFrame,
     scale,
@@ -11,6 +13,8 @@
     fitSelection
   }: {
     zoom: number
+    minZoom: number
+    maxZoom: number
     selecting: boolean
     canFrame: boolean
     scale: (factor: number) => void
@@ -18,7 +22,7 @@
     fitSelection: () => void
   } = $props()
 
-  const percent = $derived((zoom < 0.01 ? (zoom * 100).toFixed(1) : Math.round(zoom * 100)) + '%')
+  const percent = $derived(`${zoom < 0.01 ? Number((zoom * 100).toPrecision(1)) : Math.round(zoom * 100)}%`)
   const frameLabel = $derived(selecting ? m.editor_fit_selection() : m.editor_fit_slide())
 </script>
 
@@ -27,7 +31,7 @@
     class="tool"
     aria-label={m.editor_zoom_out()}
     data-tip={m.editor_zoom_out()}
-    disabled={zoom <= 0.001}
+    disabled={zoom <= minZoom}
     onclick={() => scale(0.8)}
   >
     <Minus size={15} />
@@ -49,7 +53,7 @@
     class="tool"
     aria-label={m.editor_zoom_in()}
     data-tip={m.editor_zoom_in()}
-    disabled={zoom >= 12}
+    disabled={zoom >= maxZoom}
     onclick={() => scale(1.25)}
   >
     <Plus size={15} />

@@ -18,6 +18,7 @@
     slide,
     size,
     inline,
+    revealWhenReady = false,
     onRender,
     onFilesDragOver,
     onFilesDrop
@@ -25,6 +26,7 @@
     slide: Source & { version: number }
     size: { width: number; height: number }
     inline?: InlineEditing
+    revealWhenReady?: boolean
     onRender?: (ready: boolean) => void
     onFilesDragOver?: (event: DragEvent) => void
     onFilesDrop?: (event: DragEvent) => void
@@ -32,12 +34,18 @@
   const editable = $derived(!!inline && !slide.js.trim() && !/<script\b/i.test(slide.html))
   let documentSource = $state(untrack(() => frame(slide, false, !editable)))
   let frameElement: HTMLIFrameElement | undefined = $state()
+  let ready = $state(false)
   let renderFailed = $state(false)
+  const concealed = $derived(revealWhenReady && !ready)
+  function reportRender(ok: boolean) {
+    ready = ok
+    renderFailed = !ok
+    onRender?.(ok)
+  }
   $effect(() => {
     const receive = (event: MessageEvent) => {
       if (event.source !== frameElement?.contentWindow || event.data?.type !== 'openpacket-render') return
-      renderFailed = !event.data.result?.ok
-      onRender?.(!renderFailed)
+      reportRender(!!event.data.result?.ok)
     }
     window.addEventListener('message', receive)
     return () => window.removeEventListener('message', receive)
@@ -45,8 +53,11 @@
   $effect(() => {
     // The browser already applied our own text edits. Reloading would reset the caret and IME.
     if (editable && inline?.savedTextVersion === slide.version) return
+    const next = frame(slide, false, !editable)
+    if (next === untrack(() => documentSource)) return
+    ready = false
     renderFailed = false
-    documentSource = frame(slide, false, !editable)
+    documentSource = next
   })
 
   function enableEditing(event: Event) {
@@ -68,7 +79,7 @@
     const view = doc.defaultView
     if (view)
       void prepareMedia(doc, view, false).then((result) => {
-        if (frameElement?.contentDocument === doc) renderFailed = !result.ok
+        if (frameElement?.contentDocument === doc) reportRender(result.ok)
       })
     for (const element of doc.querySelectorAll<HTMLElement>('h1[id],h2[id],h3[id],p[id],span[id],li[id]')) {
       const key = element.id
@@ -101,7 +112,7 @@
 </script>
 
 <div class="stage" bind:clientWidth={w} bind:clientHeight={h}>
-  <div class="page" style:width={size.width * scale + 'px'} style:height={size.height * scale + 'px'}>
+  <div class="page" inert={concealed} style:width={size.width * scale + 'px'} style:height={size.height * scale + 'px'}>
     {#if editable}
       <!-- Static text editing has DOM access but never script permission. -->
       <iframe
@@ -145,6 +156,9 @@
       0 2px 14px #0f172a0a,
       0 0 0 1px #0f172a07;
     overflow: hidden;
+  }
+  .page[inert] {
+    opacity: 0;
   }
   .render-error {
     position: absolute;
