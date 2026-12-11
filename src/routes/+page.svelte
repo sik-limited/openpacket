@@ -5,14 +5,19 @@
   import { goto } from '$app/navigation'
   import { Plus, Search, Ellipsis, ChevronDown, X, Pencil, Trash2 } from '@lucide/svelte'
   import Dialog from '#lib/Dialog.svelte'
+  import FileImportDialog from '#lib/FileImportDialog.svelte'
   import PageSizePicker from '#lib/PageSizePicker.svelte'
   import { defaultPageSize } from '#lib/page-format.ts'
   import { workspaceUrl } from '#lib/workspace-url.ts'
-  import { api, projectApi, connect, removeSample, thumb, uploadFile } from '#lib/client.ts'
-  import type { Summary, ProjectType } from '#lib/types.ts'
+  import {
+    api, projectApi, connect, listProjectDeletions, removeSample, restoreProjectDeletion,
+    scheduleProjectDeletion, thumb, uploadFile, withWorkspaceSession
+  } from '#lib/client.ts'
+  import type { Summary, ProjectType, ScheduledProject } from '#lib/types.ts'
   import WorkspacePicker from './WorkspacePicker.svelte'
   let { data } = $props()
   let items = $state.raw<Summary[]>(untrack(() => data.items))
+  let deletions = $state.raw<ScheduledProject[]>(untrack(() => data.deletions))
   let query = $state(''),
     showSearch = $state(false),
     sort = $state<'updated' | 'name'>('updated'),
@@ -27,71 +32,132 @@
     type = next
     pageSize = { ...defaultPageSize(next) }
   }
-  let filter = $state<ProjectType | 'all'>('all')
+  let filter = $state<ProjectType | 'all' | 'scheduled'>('all')
   const typeLabels = { portfolio: m.gallery_type_portfolio(), resume: m.gallery_type_resume() }
+  const countFormat = new Intl.NumberFormat(getLocale())
   let search = $state<HTMLInputElement>()
   let more = $state<HTMLElement>()
-  let backupFile = $state<HTMLInputElement>()
-  let backupError = $state('')
+  let moreButton = $state<HTMLButtonElement>()
+  let showBackupImport = $state(false)
   let restoredBackup = $state<{ projectId: string; missing: { path: string }[] }>()
-  let sampleToRemove = $state<Summary>()
+  let projectToRemove = $state<Summary>()
   let removeError = $state('')
   let removing = $state(false)
+  let restoring = $state<string>()
+  let restoreError = $state('')
+  let allFilter = $state<HTMLButtonElement>()
+  let scheduledFilter = $state<HTMLButtonElement>()
   let createButton = $state<HTMLButtonElement>()
-  function confirmRemoveSample(item: Summary) {
+  let galleryRefresh = 0
+  function confirmRemove(item: Summary) {
     removeError = ''
-    sampleToRemove = item
+    projectToRemove = item
   }
-  async function deleteSample(event: SubmitEvent) {
+  async function deleteProject(event: SubmitEvent) {
     event.preventDefault()
-    const item = sampleToRemove
+    const item = projectToRemove
     if (!item || removing) return
     removing = true
     removeError = ''
     try {
-      await removeSample(item.id, item.revision)
+      if (item.sample) await withWorkspaceSession(() => removeSample(item.id, item.revision))
+      else {
+        const deletion = await withWorkspaceSession(() => scheduleProjectDeletion(item.id, item.revision))
+        deletions = [...deletions.filter(({ id }) => id !== item.id), deletion]
+        restoreError = ''
+        filter = 'scheduled'
+        query = ''
+      }
+      galleryRefresh++
       items = items.filter((project) => project.id !== item.id)
-      sampleToRemove = undefined
+      projectToRemove = undefined
       await tick()
-      createButton?.focus()
+      if (item.sample) createButton?.focus()
+      else scheduledFilter?.focus()
     } catch (e) {
       removeError = (e as Error).message
     } finally {
       removing = false
     }
   }
-  async function restoreBackup(event: Event) {
-    const input = event.currentTarget as HTMLInputElement
-    const file = input.files?.[0]
-    if (!file) return
-    backupError = ''
-    restoredBackup = undefined
+  async function restoreProject(item: ScheduledProject) {
+    if (restoring) return
+    restoring = item.id
+    restoreError = ''
     try {
-      const fileId = await uploadFile(file)
-      const result = await api<{ projectId: string; missingExternalReferences?: { path: string }[] }>(
-        'restore_backup',
-        { fileId }
-      )
-      if (result.missingExternalReferences?.length) {
-        restoredBackup = { projectId: result.projectId, missing: result.missingExternalReferences }
-        items = await api('list_projects')
-      } else await goto(workspaceUrl('/p/' + result.projectId, data.workspace.id))
-    } catch (e) {
-      backupError = (e as Error).message
+      const project = await withWorkspaceSession(() => restoreProjectDeletion(item.id, item.revision))
+      galleryRefresh++
+      deletions = deletions.filter(({ id }) => id !== item.id)
+      items = [...items.filter(({ id }) => id !== item.id), project]
+      if (filter === 'scheduled') {
+        if (deletions.length) {
+          await tick()
+          scheduledFilter?.focus()
+        } else {
+          filter = 'all'
+          query = ''
+          await tick()
+          document.getElementById('project-' + project.id)?.focus()
+        }
+      }
+    } catch (cause) {
+      restoreError = (cause as Error).message
     } finally {
-      input.value = ''
+      restoring = undefined
     }
+  }
+  function closeBackupImport() {
+    showBackupImport = false
+    void tick().then(() => moreButton?.focus())
+  }
+  async function restoreBackup(file: File) {
+    restoredBackup = undefined
+    const fileId = await uploadFile(file)
+    const result = await api<{ projectId: string; missingExternalReferences?: { path: string }[] }>(
+      'restore_backup',
+      { fileId }
+    )
+    if (result.missingExternalReferences?.length) {
+      restoredBackup = { projectId: result.projectId, missing: result.missingExternalReferences }
+      items = await api('list_projects')
+    } else await goto(workspaceUrl('/p/' + result.projectId, data.workspace.id))
   }
   let results = $derived(
     items
       .filter((i) => (filter === 'all' || filter === i.type) && i.title.toLowerCase().includes(query.toLowerCase().trim()))
       .sort((a, b) => (sort === 'name' ? a.title.localeCompare(b.title, getLocale()) : b.updated - a.updated))
   )
-  onMount(() =>
-    connect('', async () => {
-      items = await api('list_projects')
-    })
-  )
+  const counts = $derived(items.reduce<Record<ProjectType, number>>((totals, item) => {
+    totals[item.type]++
+    return totals
+  }, { portfolio: 0, resume: 0 }))
+  const showScheduled = $derived(data.canManageProjects && deletions.length > 0)
+  const scheduled = $derived(deletions.filter((item) => item.title.toLowerCase().includes(query.toLowerCase().trim())))
+  async function refreshGallery() {
+    const request = ++galleryRefresh
+    try {
+      const [projects, pending] = await Promise.all([
+        api<Summary[]>('list_projects'),
+        data.canManageProjects ? withWorkspaceSession(listProjectDeletions) : Promise.resolve([])
+      ])
+      if (request !== galleryRefresh) return
+      items = projects
+      deletions = pending
+      if (filter === 'scheduled' && !showScheduled) {
+        const focused = document.activeElement
+        const restoreFocus = focused === scheduledFilter || focused?.closest('.deletion-list')
+        filter = 'all'
+        query = ''
+        if (restoreFocus) {
+          await tick()
+          allFilter?.focus()
+        }
+      }
+    } catch {
+      // A reconnect or the next project change will refresh the gallery again.
+    }
+  }
+  onMount(() => connect('', refreshGallery))
   function show(item?: Summary) {
     editing = item
     setType(item?.type ?? (filter === 'resume' ? 'resume' : 'portfolio'))
@@ -126,6 +192,11 @@
       day: '2-digit'
     })
   }
+  function deletionDate(time: number) {
+    return new Intl.DateTimeFormat(getLocale(), {
+      timeZone: 'Asia/Seoul', dateStyle: 'medium', timeStyle: 'short'
+    }).format(time)
+  }
   const plurals = new Intl.PluralRules(getLocale())
   function slideCount(count: number) {
     return plurals.select(count) === 'one' ? m.gallery_one_slide({ count }) : m.gallery_slides({ count })
@@ -133,42 +204,41 @@
 </script>
 
 <svelte:head><title>{m.gallery_brand()}</title></svelte:head>
-<div class="gallery">
+<div class="gallery gallery-frame">
   <header class="row">
     <a class="brand" href={workspaceUrl('/', data.workspace.id)} translate="no">
       <img src="/openpacket-wordmark-compact.svg" alt="OpenPacket" width="1244" height="375" />
     </a>
-    <div class="spacer"></div>
-    <button
-      class="icon more-tools"
-      popovertarget="gallery-tools"
-      aria-label={m.gallery_more()}
-      title={m.gallery_more()}
-    >
-      <Ellipsis size={19} />
-    </button>
-    <div bind:this={more} id="gallery-tools" popover="auto">
-      <a class="btn" href={workspaceUrl('/skills', data.workspace.id)}>{m.gallery_skills()}</a>
+    <div class="row header-actions">
+      {#if data.workspace.name}
+        <div class="workspace-area">
+          <WorkspacePicker current={data.workspace} options={data.workspaces} />
+        </div>
+      {/if}
       <button
-        onclick={() => {
-          more?.hidePopover()
-          backupFile?.click()
-        }}
+        class="icon more-tools"
+        bind:this={moreButton}
+        popovertarget="gallery-tools"
+        aria-label={m.gallery_more()}
+        title={m.gallery_more()}
       >
-        {m.gallery_restore_backup()}
+        <Ellipsis size={19} />
       </button>
+      <div bind:this={more} id="gallery-tools" popover="auto">
+        <a class="btn" href={workspaceUrl('/skills', data.workspace.id)}>{m.gallery_skills()}</a>
+        <button
+          aria-haspopup="dialog"
+          onclick={() => {
+            more?.hidePopover()
+            showBackupImport = true
+          }}
+        >
+          {m.gallery_restore_backup()}
+        </button>
+      </div>
     </div>
-    <input
-      type="file"
-      accept=".json,application/json,application/octet-stream"
-      bind:this={backupFile}
-      onchange={restoreBackup}
-      hidden
-    />
-    <button class="primary" bind:this={createButton} onclick={() => show()}><Plus size={17} />{m.gallery_new_project()}</button>
   </header>
   <main>
-    {#if backupError}<p role="alert">{backupError}</p>{/if}
     {#if restoredBackup}<div role="status">
         <p>{m.gallery_missing_files({ count: restoredBackup.missing.length })}</p>
         <ul>
@@ -176,108 +246,156 @@
         </ul>
         <a href={workspaceUrl('/p/' + restoredBackup.projectId, data.workspace.id)}>{m.gallery_open_restored()}</a>
       </div>{/if}
-    {#if data.workspace.name}<WorkspacePicker current={data.workspace} options={data.workspaces} />{/if}
     <div class="row tools">
-      <h1>{m.gallery_all_projects()} <span>{results.length}</span></h1>
-      <div class="spacer"></div>
-      {#if items.length > 1 || showSearch}
-        {#if showSearch}<div class="row search">
-            <input
-              placeholder={m.gallery_search_projects()}
-              aria-label={m.gallery_search_projects()}
-              bind:this={search}
-              bind:value={query}
-              onkeydown={(e) => {
-                if (e.key === 'Escape') {
-                  showSearch = false
+      <h1>
+        {m.gallery_all_projects()}
+        <sup class="project-count">{countFormat.format(filter === 'scheduled' ? scheduled.length : results.length)}</sup>
+      </h1>
+      <div class="row project-tools">
+        {#if (filter === 'scheduled' ? deletions.length : items.length) > 1 || showSearch}
+          {#if showSearch}<div class="row search">
+              <input
+                placeholder={m.gallery_search_projects()}
+                aria-label={m.gallery_search_projects()}
+                bind:this={search}
+                bind:value={query}
+                onkeydown={(e) => {
+                  if (e.key === 'Escape') {
+                    showSearch = false
+                    query = ''
+                  }
+                }}
+              /><button
+                class="icon"
+                aria-label={m.gallery_close_search()}
+                onclick={() => {
                   query = ''
-                }
-              }}
-            /><button
+                  showSearch = false
+                }}
+              >
+                <X size={17} />
+              </button>
+            </div>
+          {:else}<button
               class="icon"
-              aria-label={m.gallery_close_search()}
-              onclick={() => {
-                query = ''
-                showSearch = false
+              aria-label={m.gallery_search()}
+              onclick={async () => {
+                showSearch = true
+                await tick()
+                search?.focus()
               }}
             >
-              <X size={17} />
-            </button>
+              <Search size={19} />
+            </button>{/if}
+        {/if}
+        {#if filter !== 'scheduled' && results.length > 1}
+          <div class="sort">
+            <select aria-label={m.gallery_sort()} bind:value={sort}>
+              <option value="updated">{m.gallery_recent()}</option>
+              <option value="name">{m.gallery_by_name()}</option>
+            </select><ChevronDown size={14} />
           </div>
-        {:else}<button
-            class="icon"
-            aria-label={m.gallery_search()}
-            onclick={async () => {
-              showSearch = true
-              await tick()
-              search?.focus()
-            }}
-          >
-            <Search size={19} />
-          </button>{/if}
-      {/if}
-      {#if results.length > 1}
-        <div class="sort">
-          <select aria-label={m.gallery_sort()} bind:value={sort}>
-            <option value="updated">{m.gallery_recent()}</option><option value="name">
-              {m.gallery_by_name()}
-            </option>
-          </select><ChevronDown size={14} />
-        </div>
+        {/if}
+        <button class="primary create-project" bind:this={createButton} onclick={() => show()}>
+          <Plus size={17} />{m.gallery_new_project()}
+        </button>
+      </div>
+    </div>
+    <div class="project-filters" role="group" aria-label={m.gallery_project_filters()}>
+      <button type="button" bind:this={allFilter} aria-pressed={filter === 'all'} onclick={() => (filter = 'all')}>{m.gallery_filter_all()}</button>
+      <button type="button" aria-pressed={filter === 'portfolio'} onclick={() => (filter = 'portfolio')}>
+        <span>{m.gallery_portfolios()} <sup class="project-count">{countFormat.format(counts.portfolio)}</sup></span>
+      </button>
+      <button type="button" aria-pressed={filter === 'resume'} onclick={() => (filter = 'resume')}>
+        <span>{m.gallery_resumes()} <sup class="project-count">{countFormat.format(counts.resume)}</sup></span>
+      </button>
+      {#if showScheduled}
+        <button
+          type="button"
+          bind:this={scheduledFilter}
+          aria-pressed={filter === 'scheduled'}
+          onclick={() => (filter = 'scheduled')}
+        >
+          <span>{m.gallery_scheduled_deletions()} <sup class="project-count">{countFormat.format(deletions.length)}</sup></span>
+        </button>
       {/if}
     </div>
-    <div class="project-filters" role="group" aria-label={m.gallery_project_type()}>
-      <button type="button" aria-pressed={filter === 'all'} onclick={() => (filter = 'all')}>{m.gallery_filter_all()}</button>
-      <button type="button" aria-pressed={filter === 'portfolio'} onclick={() => (filter = 'portfolio')}>{m.gallery_portfolios()}</button>
-      <button type="button" aria-pressed={filter === 'resume'} onclick={() => (filter = 'resume')}>{m.gallery_resumes()}</button>
-    </div>
-    <div class="cards">
-      {#each results as item (item.id)}
-        <article class:removable={item.sample && data.canRemoveSample}>
-          <a href={workspaceUrl('/p/' + item.id, data.workspace.id)}>
-            <div class="art">
-              <img
-                src={thumb(item.cover, { projectId: item.id, revision: item.revision, workspaceId: data.workspace.id })}
-                alt=""
-                loading="lazy"
-              />
+    {#if filter === 'scheduled'}
+      {#if restoreError}<p class="deletion-error" role="alert">{restoreError}</p>{/if}
+      <div class="deletion-list">
+        {#each scheduled as item (item.id)}
+          <article class="row deletion">
+            <div>
+              <h3>{item.title}</h3>
+              <p class="helper">{m.gallery_project_delete_at({ date: deletionDate(item.deleteAt) })}</p>
             </div>
-            <div class="caption">
-              <h3 class="single">{item.title}</h3>
-              <div class="meta">
-                {#if item.sample}<span>{m.gallery_sample()}</span><b aria-hidden="true">·</b>{/if}
-                {item.type === 'resume' ? typeLabels.resume : slideCount(item.count)} <b>·</b> {date(item.updated)}
-              </div>
-            </div>
-          </a>
-          <div class="card-actions">
             <button
-              class="icon"
-              title={m.gallery_rename()}
-              aria-label={m.gallery_rename_item({ name: item.title })}
-              onclick={() => show(item)}
-            >
-              <Pencil size={15} />
-            </button>
-            {#if item.sample && data.canRemoveSample}
+              type="button"
+              aria-label={m.gallery_restore_project_item({ name: item.title })}
+              aria-disabled={!!restoring}
+              onclick={() => restoreProject(item)}
+            >{m.gallery_restore_project()}</button>
+          </article>
+        {:else}<p class="helper">{query ? m.gallery_no_results() : m.gallery_no_scheduled_deletions()}</p>{/each}
+      </div>
+    {:else}
+      <div class="cards">
+        {#each results as item (item.id)}
+          <article class:removable={data.canManageProjects}>
+            <a id={'project-' + item.id} href={workspaceUrl('/p/' + item.id, data.workspace.id)}>
+              <div class="art">
+                <img
+                  src={thumb(item.cover, { projectId: item.id, revision: item.revision, workspaceId: data.workspace.id })}
+                  alt=""
+                  loading="lazy"
+                />
+              </div>
+              <div class="caption">
+                <h3 class="single">{item.title}</h3>
+                <div class="meta">
+                  {#if item.sample}<span>{m.gallery_sample()}</span><b aria-hidden="true">·</b>{/if}
+                  {item.type === 'resume' ? typeLabels.resume : slideCount(item.count)} <b>·</b> {date(item.updated)}
+                </div>
+              </div>
+            </a>
+            <div class="card-actions">
               <button
                 class="icon"
-                title={m.gallery_delete_sample()}
-                aria-label={m.gallery_delete_sample_item({ name: item.title })}
-                aria-haspopup="dialog"
-                onclick={() => confirmRemoveSample(item)}
+                title={m.gallery_rename()}
+                aria-label={m.gallery_rename_item({ name: item.title })}
+                onclick={() => show(item)}
               >
-                <Trash2 size={15} aria-hidden="true" />
+                <Pencil size={15} />
               </button>
-            {/if}
-          </div>
-        </article>
-      {:else}<p class="helper">
-          {query || filter !== 'all' ? m.gallery_no_results() : m.gallery_get_started()}
-        </p>{/each}
-    </div>
+              {#if data.canManageProjects}
+                <button
+                  class="icon"
+                  title={item.sample ? m.gallery_delete_sample() : m.gallery_schedule_delete()}
+                  aria-label={item.sample ? m.gallery_delete_sample_item({ name: item.title }) : m.gallery_delete_item({ name: item.title })}
+                  aria-haspopup="dialog"
+                  onclick={() => confirmRemove(item)}
+                >
+                  <Trash2 size={15} aria-hidden="true" />
+                </button>
+              {/if}
+            </div>
+          </article>
+        {:else}<p class="helper">
+            {query || filter !== 'all' ? m.gallery_no_results() : m.gallery_get_started()}
+          </p>{/each}
+      </div>
+    {/if}
   </main>
 </div>
+{#if showBackupImport}
+  <FileImportDialog
+    title={m.gallery_restore_backup()}
+    accept=".json,application/json,application/octet-stream"
+    formats=".json"
+    close={closeBackupImport}
+    onFile={restoreBackup}
+  />
+{/if}
 {#if modal}<Dialog
     title={editing ? m.gallery_rename_project() : m.gallery_new_project()}
     close={() => (modal = false)}
@@ -314,14 +432,22 @@
     </form>
   </Dialog>{/if}
 
-{#if sampleToRemove}
-  <Dialog title={m.gallery_delete_sample_title({ name: sampleToRemove.title })} close={() => (sampleToRemove = undefined)}>
-    <form class="stack" onsubmit={deleteSample} aria-busy={removing}>
-      <p>{m.gallery_delete_sample_body()}</p>
+{#if projectToRemove}
+  <Dialog
+    title={projectToRemove.sample
+      ? m.gallery_delete_sample_title({ name: projectToRemove.title })
+      : m.gallery_schedule_delete_title({ name: projectToRemove.title })}
+    closeDisabled={removing}
+    close={() => (projectToRemove = undefined)}
+  >
+    <form class="stack" onsubmit={deleteProject} aria-busy={removing}>
+      <p>{projectToRemove.sample ? m.gallery_delete_sample_body() : m.gallery_schedule_delete_body()}</p>
       {#if removeError}<p role="alert">{removeError}</p>{/if}
       <div class="row end">
-        <button type="button" data-focus onclick={() => (sampleToRemove = undefined)}>{m.gallery_cancel()}</button>
-        <button class="delete-confirm" type="submit" aria-disabled={removing}>{m.gallery_delete_sample()}</button>
+        <button type="button" data-focus disabled={removing} onclick={() => (projectToRemove = undefined)}>{m.gallery_cancel()}</button>
+        <button class="delete-confirm" type="submit" aria-disabled={removing}>
+          {projectToRemove.sample ? m.gallery_delete_sample() : m.gallery_schedule_delete()}
+        </button>
       </div>
     </form>
   </Dialog>
@@ -329,12 +455,21 @@
 
 <style>
   .gallery {
-    width: min(89%, 1440px);
-    margin: auto;
-    padding-bottom: 72px;
+    padding-block-end: 72px;
   }
   header {
-    height: 96px;
+    min-block-size: 96px;
+    justify-content: space-between;
+  }
+  .header-actions {
+    min-inline-size: 0;
+    max-inline-size: min(65%, 27rem);
+  }
+  .workspace-area {
+    display: grid;
+    justify-items: end;
+    min-inline-size: 0;
+    text-align: end;
   }
   .brand {
     display: flex;
@@ -354,50 +489,65 @@
   }
   .tools {
     margin-bottom: 29px;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+  }
+  .project-tools {
+    margin-inline-start: auto;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    max-inline-size: 100%;
   }
   h1 {
     font-size: 30px;
     letter-spacing: -0.055em;
     font-weight: 710;
   }
-  h1 span {
-    font-weight: 480;
-    font-size: 20px;
-    color: #96969d;
-    vertical-align: 3px;
-    margin-left: 4px;
+  .project-count {
+    color: color-mix(in srgb, var(--muted) 90%, var(--accent));
+    font-size: .8em;
+    font-weight: 550;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
+    line-height: 0;
+    vertical-align: super;
+    margin-inline-start: .12em;
+  }
+  h1 .project-count {
+    font-size: .56em;
   }
   .sort {
     position: relative;
     display: flex;
     align-items: center;
-    margin-right: 9px;
   }
   .sort select {
     appearance: none;
     font-size: 14px;
     letter-spacing: -0.025em;
-    padding: 9px 23px 9px 5px;
+    padding-block: 9px;
+    padding-inline: 5px 23px;
     background: white;
     cursor: pointer;
     font-weight: 530;
   }
   .sort :global(svg) {
     position: absolute;
-    right: 3px;
+    inset-inline-end: 3px;
     pointer-events: none;
   }
   .search {
     position: relative;
   }
   .search input {
-    padding: 9px 32px 9px 12px;
-    width: 200px;
+    padding-block: 9px;
+    padding-inline: 12px 36px;
+    inline-size: 200px;
+    max-inline-size: 100%;
   }
   .search button {
     position: absolute;
-    right: 0;
+    inset-inline-end: 0;
   }
   .cards {
     display: grid;
@@ -456,6 +606,32 @@
   .removable .caption {
     padding-inline-end: 72px;
   }
+  .deletion-list {
+    display: grid;
+    gap: 8px;
+  }
+  .deletion {
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 14px;
+    border: 1px solid #e5e5e9;
+    border-radius: 12px;
+  }
+  .deletion > div {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+  .deletion p {
+    margin-block-start: 4px;
+  }
+  .deletion button {
+    background: var(--subtle);
+  }
+  .deletion-error {
+    color: #ab3026;
+    margin-block-end: 12px;
+    overflow-wrap: anywhere;
+  }
   h3 {
     font-size: 17px;
     letter-spacing: -0.034em;
@@ -489,11 +665,14 @@
   }
   .more-tools {
     anchor-name: --gallery-tools;
+    flex: none;
   }
   #gallery-tools {
     position: fixed;
     position-anchor: --gallery-tools;
-    inset: 70px 16% auto auto;
+    inset: auto;
+    inset-block-start: var(--gallery-tools-top, 70px);
+    inset-inline-end: max(18px, 5.5vw);
     margin: 0;
     padding: 5px;
     border: 0;
@@ -507,8 +686,9 @@
   }
   @supports (top: anchor(bottom)) {
     #gallery-tools {
-      top: calc(anchor(bottom) + 6px);
-      right: anchor(right);
+      inset-block-start: calc(anchor(bottom) + 6px);
+      inset-inline-end: anchor(end);
+      position-try-fallbacks: flip-block;
     }
   }
   #gallery-tools :is(a, button) {
@@ -523,24 +703,21 @@
       grid-template-columns: repeat(2, minmax(0, 1fr));
       gap: 32px 20px;
     }
-    .gallery {
-      width: 91%;
-    }
     main {
       margin-top: 32px;
     }
   }
   @media (max-width: 680px) {
     .gallery {
-      width: calc(100% - 36px);
+      --gallery-tools-top: 60px;
     }
     header {
-      height: 76px;
+      min-block-size: 76px;
     }
     .brand img {
       inline-size: 128px;
     }
-    header button {
+    .create-project {
       font-size: 13px;
       min-height: 37px;
       padding: 0 12px;
@@ -551,25 +728,14 @@
     h1 {
       font-size: 24px;
     }
-    h1 span {
-      font-size: 16px;
-      vertical-align: 2px;
-      margin-left: 2px;
-    }
     .tools {
-      gap: 3px;
       margin-bottom: 18px;
-      flex-wrap: wrap;
     }
-    .search {
-      order: 5;
-      width: 100%;
+    .project-tools {
+      gap: 4px;
     }
     .search input {
-      width: 100%;
-    }
-    .sort {
-      margin-right: 2px;
+      inline-size: 160px;
     }
     .sort select {
       font-size: 13px;
@@ -590,14 +756,9 @@
       bottom: 13px;
     }
   }
-  @media (max-width: 490px) {
-    #gallery-tools {
-      right: 18px;
-    }
-  }
   @media (max-width: 400px) {
-    .sort {
-      display: none;
+    .brand img {
+      inline-size: 112px;
     }
   }
 </style>

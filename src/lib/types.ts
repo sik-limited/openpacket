@@ -116,6 +116,7 @@ export interface Summary {
   sample: boolean
   revision: number
 }
+export type ScheduledProject = Pick<Summary, 'id' | 'title' | 'type' | 'revision'> & { deleteAt: number }
 export interface History {
   revision: number
   at: number

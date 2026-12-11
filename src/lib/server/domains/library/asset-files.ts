@@ -58,6 +58,16 @@ export function readAssetFile(sql: DatabaseSync, hash: string, size: number): Bu
   }
 }
 
+export function removeAssetFile(sql: DatabaseSync, hash: string) {
+  try {
+    const path = filePath(sql, hash, false)
+    if (path) unlinkSync(path)
+    else transient.get(sql)?.delete(hash)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+}
+
 export function saveAssetFile(sql: DatabaseSync, hash: string, bytes: Uint8Array) {
   const registered = !!sql.prepare('SELECT 1 FROM assets WHERE hash=?').get(hash)
   beforeCommit(sql, () => {

@@ -165,11 +165,11 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    max-width: 100%;
-    margin-block: 0 8px;
+    min-inline-size: 0;
+    max-inline-size: 100%;
     anchor-name: --gallery-workspace;
   }
-  .context { color: var(--muted); font-size: 13px; }
+  .context { flex-shrink: 0; color: var(--muted); font-size: 13px; }
   .trigger {
     min-width: 0;
     min-height: 32px;
@@ -180,7 +180,9 @@
   .standalone { padding-inline: 4px; font-size: 14px; overflow-wrap: anywhere; }
   .workspace-menu {
     position: fixed;
-    inset: 189px auto auto max(14px, 5.5vw);
+    inset: auto;
+    inset-block-start: var(--workspace-menu-top, 70px);
+    inset-inline-end: max(18px, 5.5vw);
     margin: 0;
     padding: 6px;
     border: 0;
@@ -191,15 +193,24 @@
     overscroll-behavior: contain;
   }
   @media (max-width: 680px) {
-    .workspace-menu { inset-block-start: 142px; }
+    .workspace-menu { --workspace-menu-top: 60px; }
     form input { font-size: 16px; }
+  }
+  @media (max-width: 400px) {
+    .workspace-control:has(.trigger) .context {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      clip-path: inset(50%);
+      overflow: hidden;
+      white-space: nowrap;
+    }
   }
   @supports (top: anchor(bottom)) {
     .workspace-menu {
       position-anchor: --gallery-workspace;
-      inset: auto;
-      top: calc(anchor(bottom) + 6px);
-      left: anchor(left);
+      inset-block-start: calc(anchor(bottom) + 6px);
+      inset-inline-end: anchor(end);
       position-try-fallbacks: flip-block;
     }
   }

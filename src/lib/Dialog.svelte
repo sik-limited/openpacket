@@ -6,9 +6,10 @@
     title,
     close,
     children,
+    closeDisabled = false,
     width = 450,
     height
-  }: { title: string; close: () => void; children: Snippet; width?: number; height?: number } = $props()
+  }: { title: string; close: () => void; children: Snippet; closeDisabled?: boolean; width?: number; height?: number } = $props()
   let dialog: HTMLDialogElement
   onMount(() => {
     dialog.showModal()
@@ -25,13 +26,13 @@
   style:height={height === undefined ? undefined : height + 'px'}
   oncancel={(e) => {
     e.preventDefault()
-    close()
+    if (!closeDisabled) close()
   }}
 >
   <div class="row head">
     <h2>{title}</h2>
     <div class="spacer"></div>
-    <button class="icon" aria-label={m.editor_close()} onclick={close}><X size={19} /></button>
+    <button class="icon" aria-label={m.editor_close()} disabled={closeDisabled} onclick={close}><X size={19} /></button>
   </div>
   {@render children()}
 </dialog>

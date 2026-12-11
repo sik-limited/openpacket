@@ -128,7 +128,7 @@ test('resume gallery, inline editing and scoped memory, source edits, Letter exp
   )
 
   await page.goto(origin)
-  await page.getByRole('button', { name: 'Resumes', exact: true }).click()
+  await page.getByRole('button', { name: 'Resumes 1', exact: true }).click()
   assert.equal(await page.getByRole('link', { name: /Product design resume/ }).count(), 1)
   assert.equal(await page.getByRole('link', { name: /Landscape example/ }).count(), 0)
   const backup = await call('create_backup', { projectId })

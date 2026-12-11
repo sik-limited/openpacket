@@ -4,6 +4,7 @@ import {
   SELECTION_HEADER,
   WORKSPACE_HEADER
 } from '#lib/workspace-url.ts'
+import { building } from '$app/env'
 import { bindConversation, gallerySelection, requestedWorkspace, withWorkspace } from '#lib/server/workspace.ts'
 import {
   profileFor,
@@ -17,6 +18,11 @@ import { m } from '#lib/paraglide/messages.js'
 import type { Handle } from '@sveltejs/kit/hooks'
 import { paraglideMiddleware } from '#lib/paraglide/server.js'
 import { getTextDirection } from '#lib/paraglide/runtime.js'
+import { startProjectDeletionCleanup } from '#lib/server/project-deletions.ts'
+
+export const init = () => {
+  if (!building) startProjectDeletionCleanup()
+}
 
 export const handle: Handle = ({ event, resolve }) =>
   paraglideMiddleware(event.request, async ({ request: localizedRequest, locale }) => {

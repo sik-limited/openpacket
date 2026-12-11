@@ -251,6 +251,8 @@ function originalThumbnail(project: Project, card: Card, content?: Slide) {
   if (row) return Promise.resolve(Buffer.from(row.bytes as Uint8Array))
   const task = render(project, card, { type: 'jpeg', scale, content: content ?? source(version) })
     .then(({ bytes }) => {
+      // A render that was already in flight may finish after the project was deleted.
+      if (!sql.prepare('SELECT 1 FROM projects WHERE id=?').get(project.id)) return bytes
       sql
         .prepare('INSERT OR REPLACE INTO thumbnail_cache VALUES(?,?,?,?,?,?)')
         .run(version, width, height, scale, bytes, Date.now())

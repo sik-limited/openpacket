@@ -16,7 +16,7 @@ import { createPageSource, validatePageDocument } from '../karma/page-document'
 import { indexPage } from './wiki'
 import { blank, example, type SampleSlides } from './samples'
 import { resumeTemplate } from './resume-template'
-import { initializeAssets, putAsset } from './domains/library/assets'
+import { initializeAssets, putAsset, removeUnusedAssets } from './domains/library/assets'
 import { setVersionAssets } from './domains/library/asset-refs'
 import { initializeSubmissions } from './domains/history/freeze'
 import { referencedAssetHashes } from '../domains/library/asset-references'
@@ -31,6 +31,8 @@ function open() {
   CREATE TABLE IF NOT EXISTS versions(version INTEGER PRIMARY KEY, source TEXT NOT NULL, wiki TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS history(project TEXT NOT NULL,revision INTEGER NOT NULL,at INTEGER NOT NULL,kind TEXT NOT NULL,label TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(project, revision));
   CREATE INDEX IF NOT EXISTS history_steps ON history(project,revision,kind);
+  CREATE TABLE IF NOT EXISTS project_deletions(id TEXT PRIMARY KEY, delete_at INTEGER NOT NULL, data TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS project_deletions_deadline ON project_deletions(delete_at);
   CREATE TABLE IF NOT EXISTS sample_setup(id INTEGER PRIMARY KEY CHECK (id = 1));
   CREATE TABLE IF NOT EXISTS shared_skills(id TEXT PRIMARY KEY) WITHOUT ROWID;`)
   initializeAssets(db)
@@ -45,14 +47,15 @@ function decodeProject(data: string): Project {
 }
 export function readProject(id: string, rev?: number): Project {
   const row = rev
-    ? db().prepare('SELECT data FROM history WHERE project=? AND revision=?').get(id, rev)
+    ? db().prepare(`SELECT history.data FROM history JOIN projects ON projects.id=history.project
+        WHERE history.project=? AND history.revision=?`).get(id, rev)
     : db().prepare('SELECT data FROM projects WHERE id=?').get(id)
   if (!row) throw new Error(m.app_project_version_missing())
   return decodeProject(String(row.data))
 }
 export function source(version: number): Slide {
   const row = db().prepare('SELECT source FROM versions WHERE version=?').get(version)
-  if (!row) throw new Error(m.app_db_slide_missing())
+  if (!row || row.source === 'null') throw new Error(m.app_db_slide_missing())
   return JSON.parse(String(row.source))
 }
 export function store(projectId: string, id: string, slide: Slide) {
@@ -150,7 +153,10 @@ function setupSample(sql: DatabaseSync) {
   if (workspaceId() !== DEFAULT_WORKSPACE || sql.prepare('SELECT 1 FROM sample_setup').get()) return
   transaction(sql, () => {
     if (!sql.prepare('INSERT OR IGNORE INTO sample_setup VALUES(1)').run().changes) return
-    if (process.env.OPENPACKET_SAMPLES === 'off' || sql.prepare('SELECT 1 FROM projects LIMIT 1').get()) return
+    if (
+      process.env.OPENPACKET_SAMPLES === 'off' ||
+      sql.prepare('SELECT 1 FROM projects UNION ALL SELECT 1 FROM project_deletions LIMIT 1').get()
+    ) return
     const { title, slides } = example()
     create(title, { sample: slides })
   })
@@ -158,7 +164,7 @@ function setupSample(sql: DatabaseSync) {
 
 export function removeSampleProject(id: string, expectedRevision: number) {
   const sql = db()
-  transaction(sql, () => {
+  const hashes = transaction(sql, () => {
     const row = sql.prepare('SELECT data FROM projects WHERE id=?').get(id)
     const project = row && decodeProject(String(row.data))
     if (!project || project.sample !== true)
@@ -167,16 +173,64 @@ export function removeSampleProject(id: string, expectedRevision: number) {
 
     // Record completion for sample projects created before this setting existed.
     sql.prepare('INSERT OR IGNORE INTO sample_setup VALUES(1)').run()
-    sql.prepare('DELETE FROM projects WHERE id=?').run(id)
-    sql.prepare('DELETE FROM history WHERE project=?').run(id)
-    sql.prepare('DELETE FROM project_assets WHERE project=?').run(id)
-    sql.prepare('DELETE FROM submissions WHERE project_id=?').run(id)
-    sql.prepare('DELETE FROM memory_vectors WHERE project=?').run(id)
-    sql.prepare('DELETE FROM command_receipts WHERE project=?').run(id)
-    if (sql.prepare("SELECT 1 FROM sqlite_schema WHERE name='wiki_summaries' AND type='table'").get())
-      sql.prepare('DELETE FROM wiki_summaries WHERE project=?').run(id)
+    return purgeProject(sql, project)
   })
+  cleanProjectAssets(sql, hashes)
   workspaceEvents().emit('change', id, expectedRevision + 1)
+}
+
+/** Copies and backup imports own new version IDs. Their provenance does not pin the source rows. */
+export function purgeProject(sql: DatabaseSync, project: Project) {
+  const { id } = project
+  const allVersions = new Set<number>()
+  const rememberVersions = ({ pages, evidence, proposals, defaultOverrides, slideGroups }: Project) => {
+    for (const page of pages) allVersions.add(page.version)
+    for (const item of evidence ?? []) allVersions.add(Number(item.source.version))
+    for (const proposal of proposals ?? [])
+      for (const change of proposal.changes) allVersions.add(Number(change.expectedVersion))
+    for (const overrides of [defaultOverrides, ...(slideGroups ?? []).map((group) => group.overrides)])
+      for (const entries of Object.values(overrides ?? {}))
+        for (const entry of entries) allVersions.add(Number(entry.sourceVersion))
+  }
+  rememberVersions(project)
+  for (const row of sql.prepare('SELECT data FROM history WHERE project=?').iterate(id))
+    rememberVersions(decodeProject(String(row.data)))
+  const hashes = sql.prepare('SELECT hash FROM project_assets WHERE project=?').all(id).map((row) => String(row.hash))
+  sql.prepare('DELETE FROM projects WHERE id=?').run(id)
+  sql.prepare('DELETE FROM project_deletions WHERE id=?').run(id)
+  sql.prepare('DELETE FROM history WHERE project=?').run(id)
+  sql.prepare('DELETE FROM project_assets WHERE project=?').run(id)
+  sql.prepare('DELETE FROM submissions WHERE project_id=?').run(id)
+  sql.prepare('DELETE FROM memory_vectors WHERE project=?').run(id)
+  sql.prepare('DELETE FROM command_receipts WHERE project=?').run(id)
+  const hasTable = sql.prepare("SELECT 1 FROM sqlite_schema WHERE name=? AND type='table'")
+  if (hasTable.get('wiki_summaries')) sql.prepare('DELETE FROM wiki_summaries WHERE project=?').run(id)
+
+  const ids = JSON.stringify([...allVersions].filter((version) => Number.isSafeInteger(version) && version > 0))
+  const versionList = '(SELECT value FROM json_each(?))'
+  sql.prepare(`DELETE FROM version_assets WHERE version IN ${versionList}`).run(ids)
+  sql.prepare(`DELETE FROM asset_version_sets WHERE version IN ${versionList}`).run(ids)
+  if (hasTable.get('thumbnail_cache'))
+    sql.prepare(`DELETE FROM thumbnail_cache WHERE version IN ${versionList}`).run(ids)
+  // Keep the highest rowid without its content so SQLite will allocate a fresh ID on the next edit.
+  const highest = Number(sql.prepare('SELECT max(version) AS version FROM versions').get()!.version)
+  sql.prepare(`DELETE FROM versions WHERE version<>? AND version IN ${versionList}`).run(highest, ids)
+  sql.prepare(`UPDATE versions SET source='null', wiki='null' WHERE version=? AND version IN ${versionList}`).run(highest, ids)
+  return hashes
+}
+
+export function cleanProjectAssets(sql: DatabaseSync, hashes: string[]) {
+  try {
+    removeUnusedAssets(sql, hashes)
+  } catch (error) {
+    // Physical cache cleanup runs after the project transaction has committed.
+    console.error('Could not remove unused project assets', error)
+  }
+}
+
+export function projectSummary(p: Project): Summary {
+  const { id, type, title, revision, updated, sample } = p
+  return { id, type, title, revision, updated, sample, cover: card(p, p.order[0]).version, count: p.pages.length }
 }
 
 export function list(): Summary[] {
@@ -184,19 +238,7 @@ export function list(): Summary[] {
   return db()
     .prepare('SELECT data FROM projects ORDER BY updated DESC')
     .all()
-    .map((row) => {
-      const p = decodeProject(String(row.data))
-      return {
-        id: p.id,
-        type: p.type,
-        title: p.title,
-        revision: p.revision,
-        updated: p.updated,
-        cover: card(p, p.order[0]).version,
-        count: p.pages.length,
-        sample: p.sample
-      }
-    })
+    .map((row) => projectSummary(decodeProject(String(row.data))))
 }
 export function card(p: Project, id: string): Card {
   const c = p.pages.find((c) => c.id === id)

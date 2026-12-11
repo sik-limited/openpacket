@@ -2,7 +2,8 @@ import { m } from '#lib/paraglide/messages.js'
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { MAX_ASSET_BYTES, assetLimitForMime } from '../../../domains/library/asset-formats.ts'
-import { readAssetFile, saveAssetFile } from './asset-files.ts'
+import { readAssetFile, removeAssetFile, saveAssetFile } from './asset-files.ts'
+import { transaction } from '../../transaction.ts'
 import { isoMediaMime, isWebMVideo } from './asset-media.ts'
 import { isStaticSvg } from './asset-svg.ts'
 
@@ -101,9 +102,24 @@ export function getAsset(db: DatabaseSync, projectId: string, hash: string) {
   if (!/^[a-f0-9]{64}$/.test(hash)) throw Error(m.app_asset_invalid_identifier())
   const row = db
     .prepare(
-      'SELECT a.mime,a.size FROM assets a JOIN project_assets p ON p.hash=a.hash WHERE p.project=? AND a.hash=?'
+      `SELECT a.mime,a.size FROM assets a JOIN project_assets p ON p.hash=a.hash
+       JOIN projects ON projects.id=p.project WHERE p.project=? AND a.hash=?`
     )
     .get(projectId, hash)
   if (!row) throw Error(m.app_asset_not_found())
   return readStoredAsset(db, hash, String(row.mime), Number(row.size))
+}
+
+export function removeUnusedAssets(db: DatabaseSync, hashes: string[]) {
+  if (!hashes.length) return
+  transaction(db, () => {
+    const unused = db.prepare(`SELECT hash FROM assets WHERE hash IN (SELECT value FROM json_each(?))
+      AND NOT EXISTS (SELECT 1 FROM project_assets p WHERE p.hash=assets.hash)
+      AND NOT EXISTS (SELECT 1 FROM version_assets v WHERE v.hash=assets.hash)`)
+    const remove = db.prepare('DELETE FROM assets WHERE hash=?')
+    for (const { hash } of unused.all(JSON.stringify(hashes))) {
+      removeAssetFile(db, String(hash))
+      remove.run(hash)
+    }
+  })
 }

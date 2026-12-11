@@ -114,6 +114,20 @@ label {
   align-items: center;
   gap: 8px;
 }
+.gallery-frame {
+  inline-size: min(89%, 1440px);
+  margin-inline: auto;
+}
+@media (max-width: 1000px) {
+  .gallery-frame {
+    inline-size: 91%;
+  }
+}
+@media (max-width: 680px) {
+  .gallery-frame {
+    inline-size: calc(100% - 36px);
+  }
+}
 .spacer {
   flex: 1;
 }

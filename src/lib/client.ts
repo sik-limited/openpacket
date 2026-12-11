@@ -9,6 +9,7 @@ import {
   workspaceUrl,
   type Workspace
 } from './workspace-url.ts'
+import type { ScheduledProject, Summary } from './types.ts'
 import { m } from '#lib/paraglide/messages.js'
 import type { Card, Project } from './types'
 import { registerWebMcpTools, WebMcpToolError, type WebMcpTool } from './karma/register'
@@ -147,6 +148,25 @@ export async function downloadFile(fileId: string, signal?: AbortSignal): Promis
 export async function removeSample(id: string, revision: number) {
   const query = new URLSearchParams({ revision: String(revision) })
   await request('samples/' + encodeURIComponent(id) + '?' + query, { method: 'DELETE' })
+}
+
+export async function listProjectDeletions(): Promise<ScheduledProject[]> {
+  return (await request('project-deletions')).json()
+}
+
+export async function scheduleProjectDeletion(id: string, revision: number): Promise<ScheduledProject> {
+  const response = await request('project-deletions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, revision })
+  })
+  return response.json()
+}
+
+export async function restoreProjectDeletion(id: string, revision: number): Promise<Summary> {
+  const query = new URLSearchParams({ id, revision: String(revision) })
+  const response = await request('project-deletions?' + query, { method: 'DELETE' })
+  return response.json()
 }
 
 export async function getWorkspaceCatalog(): Promise<{ currentId: string; selectedId: string; workspaces: Workspace[] }> {

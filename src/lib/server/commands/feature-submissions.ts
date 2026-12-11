@@ -10,6 +10,7 @@ import type { FeatureArgs } from '../../commands/features'
 import type { Profile } from '../../tools'
 export function saveSubmission(args: FeatureArgs<'save_submission'>, profile: Profile, requestId?: string) {
   const { projectId, fileId, ...metadata } = args
+  readProject(projectId)
   const sql = db()
   return withReceipt(
     sql,
@@ -36,6 +37,7 @@ export function saveSubmission(args: FeatureArgs<'save_submission'>, profile: Pr
 }
 
 export function projectSubmissions(args: FeatureArgs<'list_submissions'>) {
+  readProject(args.projectId)
   const sql = db()
   return listSubmissions(sql, args.projectId)
 }
@@ -43,6 +45,7 @@ export function projectSubmissions(args: FeatureArgs<'list_submissions'>) {
 export function getSubmission(args: FeatureArgs<'get_submission'>, profile: Profile) {
   const sql = db()
   const item = readSubmission(sql, args.id)
+  readProject(item.projectId)
   if (args.download) {
     const mime: Record<string, string> = {
       pdf: 'application/pdf',

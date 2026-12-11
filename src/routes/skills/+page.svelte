@@ -7,6 +7,7 @@
   import { afterNavigate, beforeNavigate, goto } from '$app/navigation'
   import { ChevronLeft, ChevronRight, Copy, Plus, Upload } from '@lucide/svelte'
   import Dialog from '#lib/Dialog.svelte'
+  import FileImportDialog from '#lib/FileImportDialog.svelte'
   import { api } from '#lib/client.ts'
   import type { Skill } from '#lib/server/domains/authoring-skills/catalog.ts'
   import type { SkillScope } from '#lib/server/commands/feature-skills.ts'
@@ -29,7 +30,9 @@
   let message = $state('')
   let loadError = $state('')
   let pending = $state<() => void>()
-  let fileInput = $state<HTMLInputElement>()
+  let importButton = $state<HTMLButtonElement>()
+  let showImport = $state(false)
+  let importedBody: string | undefined
   let editor = $state<HTMLTextAreaElement>()
   let bypassNavigation = false
   let requestId = 0
@@ -117,16 +120,19 @@
     })
   }
 
-  async function loadFile() {
-    if (!fileInput) return
-    const file = fileInput.files?.[0]
-    if (!file) return
-    fileInput.value = ''
+  async function closeImport() {
+    showImport = false
+    const body = importedBody
+    importedBody = undefined
+    await tick()
+    if (body === undefined) importButton?.focus()
+    else leave(() => create(body))
+  }
+  async function loadFile(file: File) {
     try {
-      const body = await file.text()
-      leave(() => create(body))
+      importedBody = await file.text()
     } catch {
-      message = m.gallery_file_error()
+      throw Error(m.gallery_file_error())
     }
   }
 
@@ -203,7 +209,7 @@
   }}
 />
 
-<main>
+<main class="gallery-frame">
   <header class="row">
     {#if skillId || creating}
       <button
@@ -233,14 +239,9 @@
       <a class="btn icon" href={workspaceUrl("/", workspaceFromUrl(routePage.url))} aria-label={m.gallery_back_gallery()}><ChevronLeft size={20} /></a>
       <h1>{m.gallery_skills()}</h1>
       <div class="spacer"></div>
-      <input
-        hidden
-        type="file"
-        accept=".md,text/markdown,text/plain"
-        bind:this={fileInput}
-        onchange={loadFile}
-      />
-      <button onclick={() => fileInput?.click()}><Upload size={16} />{m.gallery_import()}</button>
+      <button bind:this={importButton} aria-haspopup="dialog" onclick={() => (showImport = true)}>
+        <Upload size={16} />{m.gallery_import()}
+      </button>
       <button class="primary" onclick={() => create()}><Plus size={17} />{m.gallery_new_skill()}</button>
     {/if}
   </header>
@@ -324,6 +325,16 @@
   {/if}
 </main>
 
+{#if showImport}
+  <FileImportDialog
+    title={m.gallery_import_skill()}
+    accept=".md,.markdown,.txt,text/markdown,text/plain"
+    formats=".md, .markdown, .txt"
+    close={closeImport}
+    onFile={loadFile}
+  />
+{/if}
+
 {#if pending}
   <Dialog
     title={m.gallery_save_changes()}
@@ -348,12 +359,10 @@
 
 <style>
   main {
-    max-width: 1080px;
-    margin: auto;
-    padding: 24px clamp(16px, 4vw, 48px);
+    padding-block: 24px;
   }
   header {
-    margin: 0 0 24px -8px;
+    margin-block-end: 24px;
     gap: 4px;
   }
   header,
@@ -375,7 +384,6 @@
     justify-content: space-between;
     gap: 16px;
     padding: 15px 12px;
-    margin-inline: -12px;
     border-radius: 12px;
     color: var(--muted);
   }
