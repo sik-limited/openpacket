@@ -31,7 +31,7 @@ test('HTML import is atomic and idempotent, archives preserve presentation and U
     assert.ok(catalog.skills.every(skill => skill.source === 'repository'))
     assert.ok(!JSON.stringify(catalog).includes('SECRET-SKILL-BODY-7239'))
     await call('get_skill_file', { id:'personal:private-test' }, 400)
-    await call('set_authoring_skill',{projectId:p.id, expectedRevision:p.revision, mode:'skill', skillId:'personal:private-test'},400)
+    await call('set_authoring_skill',{projectId:p.id, expectedRevision:p.revision, mode:'skill', skillId:'personal:private-test'},404)
     await call('get_authoring_skill',{projectId:p.id,skillId:'personal:private-test'},400)
     assert.ok(!(await (await fetch(origin+'/p/'+p.id)).text()).includes('SECRET-SKILL-BODY-7239'))
     const storage = new DatabaseSync(join(data, 'default', 'portfolio.sqlite')); assert.ok(!storage.prepare('SELECT data FROM projects WHERE id=?').get(p.id).data.includes('SECRET-SKILL-BODY-7239')); storage.close()

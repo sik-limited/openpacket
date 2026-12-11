@@ -18,12 +18,14 @@
     slide,
     size,
     inline,
+    onRender,
     onFilesDragOver,
     onFilesDrop
   }: {
     slide: Source & { version: number }
     size: { width: number; height: number }
     inline?: InlineEditing
+    onRender?: (ready: boolean) => void
     onFilesDragOver?: (event: DragEvent) => void
     onFilesDrop?: (event: DragEvent) => void
   } = $props()
@@ -35,6 +37,7 @@
     const receive = (event: MessageEvent) => {
       if (event.source !== frameElement?.contentWindow || event.data?.type !== 'openpacket-render') return
       renderFailed = !event.data.result?.ok
+      onRender?.(!renderFailed)
     }
     window.addEventListener('message', receive)
     return () => window.removeEventListener('message', receive)

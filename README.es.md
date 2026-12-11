@@ -54,7 +54,7 @@ Para empezar por tu cuenta, pulsa **Nuevo proyecto** en la lista de proyectos y 
 
 - **Integración con IA** — Crea y edita proyectos con WebMCP, MCP, la CLI o la API HTTP.
 - **Memoria a largo plazo** — La IA puede recuperar diapositivas actuales y anteriores y sus fuentes en cada espacio de trabajo.
-- **Guías de redacción** — Vincula reglas de redacción para portafolios y currículums a un proyecto con `SKILL.md`. [Guía de portafolios incluida (en coreano)](./.agents/skills/portfolio-case-study/SKILL.md)
+- **Guías de redacción** — Elige una guía `SKILL.md` del espacio de trabajo para cada tarea. En **Habilidades** de la galería puedes crear guías personales y compartirlas con el espacio. [Guía de portafolios incluida (en coreano)](./.agents/skills/portfolio-case-study/SKILL.md)
 - **Ofertas de empleo** — Recibe sugerencias de diapositivas para una oferta, con las razones y los requisitos que quedan por cubrir.
 - **Grupos de candidatura** — Reutiliza diapositivas y adapta la selección y el orden a cada candidatura.
 - **Lienzo de diapositivas** — Ve varias diapositivas a la vez y ordénalas automáticamente.

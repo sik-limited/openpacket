@@ -2,25 +2,25 @@ import { m } from '#lib/paraglide/messages.js'
 import { isBundledSkill, listBundledSkills, readSkill } from './catalog'
 import type { AuthoringBindings, Project, SkillSnapshot } from '../../../types'
 
-export function snapshotSkill(skillId: string): SkillSnapshot {
+function snapshotSkill(skillId: string): SkillSnapshot {
   const skill = readSkill(skillId)
   if (skill.error) throw Error(skill.error)
   const { id, name, description, source, body, hash } = skill
   return { id, name, description, source, body, hash }
 }
-// Older backups may contain personal instructions. Keep them on disk only.
-function repositorySnapshot(bindings: AuthoringBindings | undefined, key?: string) {
+function archivedSnapshot(bindings: AuthoringBindings | undefined, key?: string, allowPersonal = false) {
   const skill = key ? bindings?.snapshots[key] : undefined
-  return skill?.source === 'repository' && skill.id?.startsWith('repository:') ? skill : undefined
+  if (skill?.source === 'repository' && skill.id?.startsWith('repository:')) return skill
+  if (allowPersonal && skill?.source === 'personal' && skill.id?.startsWith('personal:')) return skill
 }
 
-export function selectedSkill(p: Project, pageId?: string) {
+export function selectedSkill(p: Project, pageId?: string, allowPersonal = false) {
   if (pageId && !p.pages.some((page) => page.id === pageId)) throw Error(m.app_slide_missing())
   const bindings = p.authoringSkills
   const binding = pageId ? bindings?.pages[pageId] : undefined
   const mode = binding?.mode ?? 'inherit'
   const hash = mode === 'none' ? undefined : mode === 'skill' ? binding?.hash : bindings?.defaultHash
-  const snapshot = repositorySnapshot(bindings, hash)
+  const snapshot = archivedSnapshot(bindings, hash, allowPersonal)
   if (mode === 'skill' && !snapshot) return { mode: 'none', skill: null, diskStatus: undefined }
   let diskStatus: 'current' | 'changed' | 'missing' = 'current'
   if (snapshot) {
@@ -32,12 +32,12 @@ export function selectedSkill(p: Project, pageId?: string) {
   }
   return { mode, skill: snapshot ?? null, diskStatus: snapshot ? diskStatus : undefined }
 }
-function activeSnapshots(p: Project) {
+function activeSnapshots(p: Project, allowPersonal = false) {
   const bindings = p.authoringSkills
   const active = new Map<string, SkillSnapshot>()
   if (!bindings) return active
   function add(key?: string) {
-    const skill = repositorySnapshot(bindings, key)
+    const skill = archivedSnapshot(bindings, key, allowPersonal)
     if (key && skill) active.set(key, skill)
   }
   add(bindings.defaultHash)
@@ -46,26 +46,25 @@ function activeSnapshots(p: Project) {
   }
   return active
 }
-export function allowedSkills(p: Project) {
+export function allowedSkills(p: Project, allowPersonal = false) {
   const catalog = listBundledSkills()
   const byId = new Map<string, Pick<SkillSnapshot, 'id' | 'name' | 'description' | 'source'>>()
-  for (const { id, name, description, source } of [...catalog, ...activeSnapshots(p).values()]) {
+  for (const { id, name, description, source } of [...catalog, ...activeSnapshots(p, allowPersonal).values()]) {
     byId.set(id, { id, name, description, source })
   }
   return [...byId.values()]
 }
-export function authorizedSkill(p: Project, skillId: string) {
-  const bound = [...activeSnapshots(p).values()].find((skill) => skill.id === skillId)
+export function authorizedSkill(p: Project, skillId: string, allowPersonal = false) {
+  const bound = [...activeSnapshots(p, allowPersonal).values()].find((skill) => skill.id === skillId)
   if (bound) return bound
   if (isBundledSkill(skillId)) return snapshotSkill(skillId)
   throw Error(m.app_skill_not_linked())
 }
 
-/** Project state exposed to browser or MCP contains active metadata, never instruction bodies. */
-export function publicProject(p: Project): Project {
-  const { evidence: _evidence, requirementEvidence: _requirementEvidence, ...safe } = p
-  if (!p.authoringSkills) return safe
-  const bindings = p.authoringSkills
+/** Historical project reads may expose legacy metadata without instruction bodies. */
+export function publicProject(p: Project, includeLegacySkills = false): Project {
+  const { evidence: _evidence, requirementEvidence: _requirementEvidence, authoringSkills: bindings, ...safe } = p
+  if (!includeLegacySkills || !bindings) return safe
   const active = activeSnapshots(p)
   const visible: AuthoringBindings = { pages: {}, snapshots: {} }
   for (const [key, skill] of active) visible.snapshots[key] = { ...skill, body: '' }

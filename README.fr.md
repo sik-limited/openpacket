@@ -54,7 +54,7 @@ Pour commencer vous-même, cliquez sur **Nouveau projet** dans la liste des proj
 
 - **Intégration IA** — Créez et modifiez des projets via WebMCP, MCP, la CLI ou l’API HTTP.
 - **Mémoire à long terme** — L’IA retrouve les diapositives actuelles ou anciennes et leurs sources dans chaque espace de travail.
-- **Consignes de rédaction** — Associez à un projet des règles de rédaction pour les CV et portfolios via `SKILL.md`. [Skill de portfolio intégré (en coréen)](./.agents/skills/portfolio-case-study/SKILL.md)
+- **Consignes de rédaction** — Choisissez un `SKILL.md` de l’espace de travail pour chaque tâche. Dans **Skills** de la galerie, vous pouvez créer un skill personnel et le partager avec l’espace. [Skill de portfolio intégré (en coréen)](./.agents/skills/portfolio-case-study/SKILL.md)
 - **Offres d’emploi** — Obtenez des suggestions de diapositives pour une offre, avec les éléments qui les justifient et les exigences qui restent à couvrir.
 - **Groupes de candidature** — Réutilisez les diapositives et adaptez leur sélection et leur ordre à chaque candidature.
 - **Canevas** — Affichez plusieurs diapositives côte à côte et disposez-les automatiquement.

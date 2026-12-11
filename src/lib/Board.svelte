@@ -8,6 +8,7 @@
   } from './domains/board/model/group-transfer'
   import { BoardMotion } from './domains/board/model/board-motion'
   import { onMount, tick, untrack } from 'svelte'
+  import { SvelteSet } from 'svelte/reactivity'
   import { contextTrigger, type MenuAnchor } from './ui/context-trigger'
   import { groupRegions, type ProjectRegions } from './domains/sequences/group-regions'
   import { groupFrames, sameFrames, type GroupFrame } from './domains/board/model/group-frames'
@@ -15,11 +16,13 @@
   import BoardZoom from './domains/board/ui/BoardZoom.svelte'
   import BoardTools, { type Arrangement, type StackAction } from './domains/board/ui/BoardTools.svelte'
   import Preview, { type InlineEditing } from './Preview.svelte'
+  import CanvasSlidePreview from './CanvasSlidePreview.svelte'
   import { selectionPositions } from './domains/board/model/selection-layout'
   import type { ApplyLayout } from './domains/board/model/elk-layout'
-  import { artboardSize, getPageFormat } from './page-format'
+  import { artboardSize, getPageFormat, thumbnailSize } from './page-format'
   import type { Project, Card, Slide } from './types'
   import { BoardThumbnails } from './domains/board/board-thumbnails'
+  import { PreviewSources, type PresentationSlide, type PreviewRequest } from './domains/board/preview-sources'
   import { groupEdges } from './domains/board/model/group-edges'
   let {
     project,
@@ -201,6 +204,54 @@
   const sizes = $derived(new Map(project.pages.map((card) => [card.id, artboardSize(project, card)])))
   const selectedCard = $derived(byId.get(selected) ?? slide)
   const previewSize = $derived(getPageFormat(project, selectedCard))
+  const slideMatchesSelection = $derived(
+    slide.id === selected &&
+      slide.version === selectedCard.version &&
+      slide.presentationRevision === (selectedCard.previewRevision ?? project.revision)
+  )
+  type LiveNode = PreviewRequest & { x: number; y: number; width: number; height: number; opacity: number }
+  const previews = new PreviewSources()
+  let liveNodes = $state.raw<LiveNode[]>([])
+  const overlayReady = new Set<string>()
+  type CanvasWithHtml = CanvasRenderingContext2D & {
+    drawElementImage?: (element: HTMLElement, x: number, y: number, width: number, height: number,
+      options: { preserveElementGeometry: boolean }) => void
+  }
+  let supportsCanvasHtml = $state(false)
+  const nativeRejected = new SvelteSet<string>()
+  const nativeFrames = new Map<string, HTMLIFrameElement>()
+  function useCanvasHtml(key: string, content: PresentationSlide) {
+    return supportsCanvasHtml && !nativeRejected.has(key) && !content.js.trim() &&
+      !/<(?:script|iframe)\b|\son[a-z]+\s*=/i.test(content.html)
+  }
+  function paintSlideHtml(ctx: CanvasWithHtml, key: string, width: number, height: number) {
+    const element = nativeFrames.get(key)
+    if (!element?.isConnected) return false
+    try {
+      ctx.drawElementImage!(element, 0, 0, width, height, { preserveElementGeometry: true })
+      return true
+    } catch {
+      nativeFrames.delete(key)
+      nativeRejected.add(key)
+      return false
+    }
+  }
+  function syncLiveNodes(next: LiveNode[]) {
+    const keys = new Set(next.map(({ key }) => key))
+    for (const key of overlayReady) if (!keys.has(key)) overlayReady.delete(key)
+    for (const key of nativeFrames.keys()) if (!keys.has(key)) nativeFrames.delete(key)
+    for (const key of nativeRejected) if (!keys.has(key)) nativeRejected.delete(key)
+    previews.update(project.id, next, {
+      pageId: selected,
+      slide: slideMatchesSelection ? slide as PresentationSlide : undefined
+    }, schedule)
+    if (next.length === liveNodes.length && next.every((node, i) => {
+      const previous = liveNodes[i]
+      return node.key === previous.key && node.x === previous.x && node.y === previous.y &&
+        node.width === previous.width && node.height === previous.height && node.opacity === previous.opacity
+    })) return
+    liveNodes = next
+  }
   function sizeOf(card: Card) {
     return sizes.get(card.id) ?? artboardSize(project, card)
   }
@@ -319,7 +370,7 @@
       const card = byId.get(selected)
       if (card) centerPreview(card)
     }
-    const ctx = canvas.getContext('2d', { alpha: false })!,
+    const ctx = canvas.getContext('2d')!,
       ratio = canvas.width / w
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
     ctx.fillStyle = '#f7f7f9'
@@ -467,6 +518,33 @@
           )
         })
     if (topCard) drawOrder.push(topCard)
+    const currentKeys = new Set(liveNodes.map(({ key }) => key))
+    const candidates = focused ? [] : drawOrder.flatMap((card) => {
+      const c = node(card)
+      const { width, height } = sizeOf(c)
+      const visibleWidth = (Math.min(right, c.x + width) - Math.max(left, c.x)) * zoom
+      const visibleHeight = (Math.min(bottom, c.y + height) - Math.max(top, c.y)) * zoom
+      if (visibleWidth < 64 || visibleHeight < 36) return []
+      const key = `${c.id}:${c.version}:${c.previewKey ?? ''}`
+      const thumb = thumbnailSize(project, c)
+      const edge = Math.max(width, height) * zoom * ratio
+      // Hysteresis keeps loaded frames during small changes around the thumbnail's resolution.
+      if (edge <= Math.max(thumb.width, thumb.height) * (currentKeys.has(key) ? 0.9 : 1)) return []
+      return [{
+        key,
+        pageId: c.id,
+        revision: c.previewRevision ?? project.revision,
+        x: x + c.x * zoom,
+        y: y + c.y * zoom,
+        width: width * zoom,
+        height: height * zoom,
+        area: visibleWidth * visibleHeight
+      }]
+    })
+    // Keep the cost of laying out slides and running their scripts independent of board size.
+    candidates.sort((a, b) => b.area - a.area)
+    const prominent = new Map(candidates.slice(0, 4).map((item) => [item.pageId, item]))
+    const nextLiveNodes: LiveNode[] = []
     thumbnails.begin(zoom * ratio, drawOrder.length)
     for (const original of drawOrder) {
       const c = node(original)
@@ -484,9 +562,17 @@
       ctx.translate(c.x, c.y)
       if (preview?.drop.pageId === c.id) ctx.globalAlpha = 0.8
       if (!idx && !active) ctx.globalAlpha = flow && branchIds.has(c.id) ? 0.82 : 0.53
-      ctx.fillStyle = '#fff'
-      ctx.fillRect(0, 0, width, height)
-      thumbnails.draw(ctx, c, project, visible, width, height, schedule)
+      const detail = prominent.get(c.id)
+      if (detail) nextLiveNodes.push({ ...detail, opacity: ctx.globalAlpha })
+      if (detail && overlayReady.has(detail.key)) {
+        // Reveal the HTML under the canvas while drawing the outline and ports on top.
+        ctx.clearRect(0, 0, width, height)
+      } else {
+        ctx.fillStyle = '#fff'
+        ctx.fillRect(0, 0, width, height)
+        if (!detail || !paintSlideHtml(ctx, detail.key, width, height))
+          thumbnails.draw(ctx, c, project, visible, width, height, schedule)
+      }
       if (showNames) {
         const title =
           stack && !focused
@@ -542,6 +628,7 @@
       ctx.strokeRect(left, top, Math.abs(mouse.x - drag.origin.x), Math.abs(mouse.y - drag.origin.y))
     }
     thumbnails.end(visible)
+    syncLiveNodes(nextLiveNodes)
   }
   function centerPreview(card: Card) {
     const { width, height } = sizeOf(card)
@@ -1005,6 +1092,7 @@
   $effect(() => {
     project.revision
     selected
+    slide
     selectedIds
     selecting
     flow
@@ -1018,6 +1106,16 @@
   }
   onMount(() => {
     alive = true
+    const ctx: CanvasWithHtml | null = canvas.getContext('2d')
+    if (typeof ctx?.drawElementImage === 'function') {
+      canvas.setAttribute('content', 'drawable')
+      supportsCanvasHtml = (canvas as HTMLCanvasElement & { content?: string }).content === 'drawable'
+    }
+    const refreshNativePreview = (event: Event) => {
+      const changed = (event as Event & { changedElements?: Element[] }).changedElements
+      if (changed && [...nativeFrames.values()].some((element) => changed.includes(element))) schedule()
+    }
+    if (supportsCanvasHtml) canvas.addEventListener('paint', refreshNativePreview)
     const observer = new ResizeObserver(() => {
       const dw = host.clientWidth - w,
         dh = host.clientHeight - h
@@ -1044,7 +1142,9 @@
       observer.disconnect()
       cancelAnimationFrame(raf)
       host.removeEventListener('wheel', wheel)
+      canvas.removeEventListener('paint', refreshNativePreview)
       thumbnails.clear()
+      previews.clear()
     }
   })
 </script>
@@ -1057,6 +1157,25 @@
 />
 
 <div class="board" bind:this={host}>
+  {#if !focused}
+    {#each liveNodes as item (item.key)}
+      {@const content = previews.active.get(item.key)}
+      {#if content && !useCanvasHtml(item.key, content)}
+        <div class="board-preview" inert style:left={item.x + 'px'} style:top={item.y + 'px'}
+          style:width={item.width + 'px'} style:height={item.height + 'px'} style:opacity={item.opacity}>
+        <Preview
+          slide={content}
+          size={getPageFormat(project, content)}
+          onRender={(ready) => {
+            if (ready) overlayReady.add(item.key)
+            else overlayReady.delete(item.key)
+            schedule()
+          }}
+        />
+        </div>
+      {/if}
+    {/each}
+  {/if}
   <canvas
     aria-label={m.editor_board()}
     bind:this={canvas}
@@ -1082,11 +1201,25 @@
         focus(c.id)
       } else if (!frameAt(e.offsetX, e.offsetY)) fit()
     }}
-  ></canvas>
+  >
+    {#if !focused}
+      {#each liveNodes as item (item.key)}
+        {@const content = previews.active.get(item.key)}
+        {#if content && useCanvasHtml(item.key, content)}
+          <CanvasSlidePreview slide={content} size={getPageFormat(project, content)} onRender={(element, ready) => {
+            if (!element.isConnected) return
+            if (ready) nativeFrames.set(item.key, element)
+            else nativeRejected.add(item.key)
+            schedule()
+          }} />
+        {/if}
+      {/each}
+    {/if}
+  </canvas>
   {#if !focused && frames.length}
     <GroupLabels {frames} grab={down} activeGroupId={layoutProject.activeGroupId} {switchGroup} />
   {/if}
-  {#if focused && selected === slide.id && (inline?.saving || (slide.version === byId.get(selected)?.version && slide.presentationRevision === (byId.get(selected)?.previewRevision ?? project.revision)))}
+  {#if focused && selected === slide.id && (inline?.saving || slideMatchesSelection)}
     <div class="focused" style:width={previewWidth + 'px'} style:aspect-ratio={`${previewSize.width} / ${previewSize.height}`}>
       {#key slide.id}
         <Preview {slide} {inline} size={previewSize} {onFilesDragOver} {onFilesDrop} />
@@ -1155,6 +1288,10 @@
   canvas:focus-visible {
     outline: 2px solid #17181a38;
     outline-offset: -2px;
+  }
+  .board-preview {
+    position: absolute;
+    pointer-events: none;
   }
   .focused {
     position: absolute;

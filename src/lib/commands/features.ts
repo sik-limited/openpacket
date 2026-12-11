@@ -15,6 +15,7 @@ const name = z.string().min(1).max(1000)
 const group = z.array(id).min(1).max(5000)
 const body = z.string().max(1_000_000)
 const skill = { id, body, expectedHash: hash }
+const legacySkillProject = { projectId: id.optional(), atRevision: revision.optional() }
 const workspaceName = z
   .string()
   .trim()
@@ -178,6 +179,14 @@ export const featureTools = {
   ),
   create_backup: feature('Prepare a private project backup for download.', project, false, true),
   restore_backup: feature('Restore an uploaded backup into a new project.', { fileId }, true, true),
+  list_authoring_skills: feature(
+    'Find writing skills to use in the current workspace. Supply projectId only to inspect archived assignments.',
+    { ...legacySkillProject, query: z.string().max(500).optional() }
+  ),
+  get_authoring_skill: feature(
+    'Read the current workspace skill by skillId before writing. Supply projectId only to read a legacy assignment or snapshot.',
+    { ...legacySkillProject, skillId: id.optional(), pageId: id.optional() }
+  ),
   list_skill_files: feature('List local writing skill files.', {}, false, true),
   get_skill_file: feature('Read a local writing skill.', { id }, false, true),
   create_skill_file: feature(
@@ -186,7 +195,13 @@ export const featureTools = {
     true,
     true
   ),
-  update_skill_file: feature('Save a writing skill if its content hash still matches.', skill, true, true)
+  update_skill_file: feature('Save a writing skill if its content hash still matches.', skill, true, true),
+  set_skill_scope: feature(
+    'Share a saved skill within the active workspace or make it personal. Supply its current hash when sharing.',
+    { id, scope: z.enum(['personal', 'shared']), expectedHash: hash.optional() },
+    true,
+    true
+  )
 }
 export type FeatureCommand = {
   [K in keyof typeof featureTools]: { name: K; args: z.infer<(typeof featureTools)[K]['schema']> }

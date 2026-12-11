@@ -6,8 +6,8 @@ import { join, sep } from 'node:path'
 // while the OS is still starting a directory watch, or when macOS coalesces its events.
 const writes = new EventEmitter().setMaxListeners(0)
 
-export function announceSkillWrite(root: string) {
-  writes.emit(root)
+export function announceSkillWrite(root: string, scopeChanged = false) {
+  writes.emit(root, scopeChanged)
 }
 
 function snapshot(root: string) {
@@ -48,9 +48,13 @@ export function watchSkills(root: string, notify: () => void, onError: () => voi
     schedule()
   })
   watcher.on('error', onError)
-  writes.on(root, schedule)
+  function localWrite(scopeChanged: boolean) {
+    if (scopeChanged) notify()
+    else schedule()
+  }
+  writes.on(root, localWrite)
   return () => {
-    writes.off(root, schedule)
+    writes.off(root, localWrite)
     watcher.close()
     clearTimeout(pending)
   }

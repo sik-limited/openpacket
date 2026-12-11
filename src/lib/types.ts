@@ -90,6 +90,7 @@ export interface Project {
   pages: Card[]
   stacks?: BoardStack[]
   dependencies?: Record<string, PageDependencies>
+  // Retained for reading history and old project backups.
   authoringSkills?: AuthoringBindings
   proposals?: ChangeProposal[]
   evidence?: Evidence[]

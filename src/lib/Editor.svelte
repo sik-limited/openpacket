@@ -6,7 +6,7 @@
   import { beforeNavigate, goto } from '$app/navigation'
   import { onMount, untrack, tick } from 'svelte'
   import {
-    Scaling,
+    Settings,
     ChevronLeft,
     ChevronDown,
     PanelLeft,
@@ -33,11 +33,10 @@
   import { transferGroupPage, type GroupDrop } from './domains/board/model/group-transfer'
   import Board from './Board.svelte'
   import Actions from './Actions.svelte'
-  import ResizeDialog from './ResizeDialog.svelte'
+  import ProjectSettings from './ProjectSettings.svelte'
   import Dialog from './Dialog.svelte'
   import AssetManager from './domains/library/ui/AssetManager.svelte'
   import { applyFontOperation, insertMediaOperation, type ProjectAsset } from './domains/library/asset-snippets'
-  import { formatSize, pageSizeOf } from './page-format'
   import Info, { type InfoDraft } from './Info.svelte'
   import { SvelteMap } from 'svelte/reactivity'
   let { initial, first }: { initial: Project; first: Slide & Card } = $props()
@@ -59,6 +58,7 @@
   const selectedSet = $derived(new Set(selectedIds))
   let board: Board
   let slideMenu: SlideMenu
+  let settingsButton: HTMLButtonElement
   type PageDraft = InfoDraft & { edits?: Record<string, string> }
   const drafts = new SvelteMap<string, PageDraft>()
   let savedTextVersion = $state<number>()
@@ -441,10 +441,16 @@
     if (await flushInfo()) await send('save_project')
   }
 
-  async function openSaved(name: 'history' | 'export' | 'size') {
+  async function openSaved(name: 'history' | 'export' | 'settings') {
     if (!(await flushInfo())) return
     await queue
     modal = name
+  }
+
+  async function closeProjectSettings() {
+    modal = ''
+    await tick()
+    settingsButton?.focus()
   }
 
   function openAssets(files?: File[]) {
@@ -602,7 +608,13 @@
     >
       <PanelLeft size={18} />
     </button>
-    <button class="title" onclick={() => (modal = 'rename')}><span class="single">{p.title}</span></button>
+    <div class="row project-title">
+      <h1 class="title single" title={p.title}>{p.title}</h1>
+      <button bind:this={settingsButton} class="icon" aria-haspopup="dialog" aria-label={m.editor_project_settings()}
+        title={m.editor_project_settings()} onclick={() => openSaved('settings')}>
+        <Settings size={18} />
+      </button>
+    </div>
     <span
       class="save-state"
       class:warning={!!saveIssue || !online}
@@ -616,10 +628,6 @@
       <span>{!online && !saveIssue ? m.editor_reconnecting() : saveStatus}</span>
     </span>
     <div class="spacer"></div>
-    <button class="resize" aria-label={m.size_title()} title={m.size_title()} onclick={() => openSaved('size')}>
-      <Scaling size={17} />
-      <span>{formatSize(pageSizeOf(p, selected))}</span>
-    </button>
     <button class="icon asset-trigger" aria-label={m.asset_title()} title={m.asset_title()} aria-haspopup="dialog" onclick={() => openAssets()}>
       <FolderOpen size={18} />
     </button>
@@ -775,9 +783,8 @@
   </div>
 </div>
 <SlideMenu bind:this={slideMenu} project={p} {toggle} {erase} busy={pending > 0} />
- {#if modal === 'size'}
-  <ResizeDialog project={p} pageId={id} {selectedIds} close={() => (modal = '')}
-    resize={(pageSize, pageIds, revision) => write('set_page_size', { pageSize, pageIds }, revision)} />
+{#if modal === 'settings'}
+  <ProjectSettings project={p} pageId={id} {selectedIds} close={closeProjectSettings} {write} />
 {:else if modal === 'assets'}
   <Dialog title={m.asset_title()} width={570} close={closeAssets}>
     <AssetManager projectId={p.id} {droppedFiles} dragging={filesDragging} applyAsset={applyPageAsset} />
@@ -819,22 +826,17 @@
   .panelToggle[aria-expanded='true'] {
     background: #f1f1f4;
   }
-  .title {
+  .project-title {
     min-width: 0;
+    gap: 4px;
+  }
+  .project-title .icon {
+    flex: none;
+  }
+  .title {
     font-size: 16px;
     font-weight: 650;
     letter-spacing: -0.04em;
-    justify-content: flex-start;
-  }
-  .resize {
-    font-size: 13px;
-    font-variant-numeric: tabular-nums;
-    color: #52525d;
-    padding-inline: 9px;
-  }
-  @media (max-width: 960px) {
-    .resize { min-width: 36px; padding-inline: 0; }
-    .resize span { display: none; }
   }
   .save {
     color: white;
@@ -989,5 +991,11 @@
       align-items: center;
       gap: 3px;
     }
+  }
+  @media (max-width: 380px) {
+    header .icon, header .save, header .primary { min-inline-size: 30px; padding-inline: 0; }
+    header .asset-trigger { inline-size: 30px; }
+    .save-state:not(.warning) { display: none; }
+    .title { padding-inline: 3px; }
   }
 </style>

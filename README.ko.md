@@ -54,13 +54,24 @@ OpenPacket의 MCP나 CLI로 작업하고, 끝나면 편집기에서 프로젝트
 
 - **AI 연동** — WebMCP, MCP, CLI, HTTP API로 프로젝트를 만들고 편집해요.
 - **장기 기억 (Memory)** — AI가 워크스페이스별로 현재·과거 슬라이드와 원문 근거를 찾아 써요.
-- **작성 스킬** — 포트폴리오·이력서 작성 규칙을 `SKILL.md`로 프로젝트에 연결해요. [기본 포트폴리오 스킬 보기](./.agents/skills/portfolio-case-study/SKILL.md)
+- **작성 스킬** — 작업에 맞는 `SKILL.md`를 워크스페이스에서 골라 써요. 갤러리의 **스킬**에서 개별 스킬을 만들고 워크스페이스에 공유할 수 있어요. [기본 포트폴리오 스킬 보기](./.agents/skills/portfolio-case-study/SKILL.md)
 - **공고 매칭** — 공고에 맞는 슬라이드를 추천하고 근거와 빠진 요건을 보여줘요.
 - **제출용 그룹** — 같은 슬라이드를 재사용해 제출처마다 구성과 순서를 바꿔요.
 - **슬라이드 대지** — 여러 장을 한 화면에서 보고 자동으로 정렬해요.
 - **HTML 가져오기** — 기존 HTML을 슬라이드로 가져와 편집해요.
 - **내보내기** — PDF·PNG·JPG로 저장하고 제출본을 보관해요.
 - **저장·복원** — 내 컴퓨터에 자동 저장하고 이전 버전을 복원해요.
+
+### 작성 스킬 고르기
+
+갤러리의 **스킬**에서 새 지침을 작성하거나 `SKILL.md`를 가져올 수 있어요. 개별 스킬을 공용으로 바꾸면 같은 워크스페이스에 연결된 에이전트도 조회할 수 있어요. MCP에서는 `list_authoring_skills`로 후보를 찾고 `get_authoring_skill`에 선택한 `skillId`를 전달해요. CLI에서도 같은 명령을 쓸 수 있어요.
+
+```sh
+npm run openpacket -- call list_authoring_skills
+npm run openpacket -- call get_authoring_skill --json '{"skillId":"repository:portfolio-case-study"}'
+```
+
+기존 할당 기록은 프로젝트 이력과 백업에 보존돼요. 보관한 스킬을 읽을 때는 `get_authoring_skill`에 `projectId`와 필요한 경우 `pageId`, `atRevision`을 전달해요.
 
 ---
 

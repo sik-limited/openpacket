@@ -54,13 +54,24 @@ To start on your own, choose **New project** in the project list, then select **
 
 - **AI integration** — Create and edit projects through WebMCP, MCP, the CLI, or the HTTP API.
 - **Long-term memory** — AI can retrieve current and past slides and source evidence within each workspace.
-- **Writing skills** — Attach portfolio and resume writing rules to a project with `SKILL.md`. [Built-in portfolio skill (Korean)](./.agents/skills/portfolio-case-study/SKILL.md)
+- **Writing skills** — Pick a `SKILL.md` guide from the workspace when starting a writing task. Use **Skills** in the gallery to create a personal guide or share it with the workspace. [Built-in portfolio skill (Korean)](./.agents/skills/portfolio-case-study/SKILL.md)
 - **Job matching** — Get slide recommendations for a job posting, with supporting evidence and gaps.
 - **Submission groups** — Reuse slides and change the selection and order for each application.
 - **Slide canvas** — View multiple slides together and arrange them automatically.
 - **HTML import** — Bring existing HTML into the editor as slides.
 - **Export** — Save as PDF, PNG, or JPG and keep a copy of what you submitted.
 - **Save and restore** — Save automatically on your computer and restore earlier versions.
+
+### Pick a writing skill
+
+Open **Skills** in the gallery to write a guide or import a `SKILL.md`. Sharing a personal guide makes it available to agents connected to that workspace. Use `list_authoring_skills` to find guides and pass the chosen `skillId` to `get_authoring_skill` over MCP or the CLI.
+
+```sh
+npm run openpacket -- call list_authoring_skills
+npm run openpacket -- call get_authoring_skill --json '{"skillId":"repository:portfolio-case-study"}'
+```
+
+Earlier assignments remain in project history and backups. To read an archived guide, pass `projectId` and, as needed, `pageId` or `atRevision` to `get_authoring_skill`.
 
 ---
 

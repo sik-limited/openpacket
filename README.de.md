@@ -54,7 +54,7 @@ Wenn du selbst beginnen möchtest, wähle in der Projektliste **Neues Projekt** 
 
 - **KI-Anbindung** — Erstelle und bearbeite Projekte über WebMCP, MCP, die CLI oder die HTTP-API.
 - **Langzeitgedächtnis** — Die KI kann in jedem Arbeitsbereich aktuelle und frühere Folien samt Quellen finden.
-- **Schreibregeln** — Verknüpfe Schreibregeln für Portfolios und Lebensläufe über `SKILL.md` mit einem Projekt. [Mitgelieferter Portfolio-Skill (auf Koreanisch)](./.agents/skills/portfolio-case-study/SKILL.md)
+- **Schreibregeln** — Wähle für jede Schreibaufgabe eine passende `SKILL.md` aus dem Workspace. Unter **Skills** in der Galerie kannst du eigene Regeln erstellen und im Workspace teilen. [Mitgelieferter Portfolio-Skill (auf Koreanisch)](./.agents/skills/portfolio-case-study/SKILL.md)
 - **Stellenabgleich** — Erhalte Folienvorschläge zu einer Stellenanzeige mit Belegen und Hinweisen auf offene Anforderungen.
 - **Bewerbungsgruppen** — Verwende Folien wieder und passe ihre Auswahl und Reihenfolge für jede Bewerbung an.
 - **Folienfläche** — Sieh dir mehrere Folien gleichzeitig an und ordne sie automatisch an.

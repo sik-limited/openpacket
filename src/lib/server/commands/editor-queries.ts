@@ -9,12 +9,7 @@ import { prepareImport } from '../domains/library/import-pages'
 import { parseDocument, DomUtils } from 'htmlparser2'
 import { resolveContent } from '../../domains/sequences/content'
 import { resolvePresentation } from '../../domains/sequences/presentation'
-import {
-  allowedSkills,
-  publicProject,
-  authorizedSkill,
-  selectedSkill
-} from '../domains/authoring-skills/bindings'
+import { publicProject, selectedSkill } from '../domains/authoring-skills/bindings'
 import { inspectDependencies } from '../../domains/sequences/dependencies'
 import type { EditorQuery } from '../../commands/editor'
 import { card, history, list, source, validOrder } from '../db'
@@ -30,7 +25,7 @@ export function queryEditor(cmd: EditorQuery) {
   switch (cmd.name) {
     case 'get_project':
       if (cmd.args.atRevision !== undefined) snapshot.assertCurrent()
-      return publicProject(p)
+      return publicProject(p, cmd.args.atRevision !== undefined)
     case 'review_recommendation': {
       const { job, limit, target, requirements, sequenceId } = cmd.args
       const linked = verifiedLinks(p, job, source, requirements, snapshot.current)
@@ -59,16 +54,6 @@ export function queryEditor(cmd: EditorQuery) {
         assets: result.assets.map(({ hash, path, bytes }) => ({ hash, path, size: bytes.length }))
       }
     }
-    case 'list_authoring_skills': {
-      const query = cmd.args.query?.trim().toLowerCase() ?? ''
-      return allowedSkills(p).filter((skill) =>
-        `${skill.name} ${skill.description}`.toLowerCase().includes(query)
-      )
-    }
-    case 'get_authoring_skill':
-      return cmd.args.skillId
-        ? { skill: authorizedSkill(p, cmd.args.skillId) }
-        : selectedSkill(p, cmd.args.pageId)
     case 'get_page': {
       const c = card(p, cmd.args.pageId),
         s = source(c.version)
@@ -77,19 +62,20 @@ export function queryEditor(cmd: EditorQuery) {
         currentRevision: snapshot.newerRevision,
         ...c,
         pageSize: pageSizeOf(p, c),
-        authoringSkill: (() => {
-          const selection = selectedSkill(p, c.id)
-          return {
-            mode: selection.mode,
-            id: selection.skill?.id,
-            hash: selection.skill?.hash,
-            diskStatus: selection.diskStatus
-          }
-        })(),
         ...(cmd.args.outline ? { outline: buildPageOutline(s, { offset: cmd.args.offset }) } : s)
       }
       snapshot.assertCurrent()
-      return result
+      if (cmd.args.atRevision === undefined) return result
+      const selection = selectedSkill(p, c.id)
+      return {
+        ...result,
+        authoringSkill: {
+          mode: selection.mode,
+          id: selection.skill?.id,
+          hash: selection.skill?.hash,
+          diskStatus: selection.diskStatus
+        }
+      }
     }
     case 'inspect_presentation_page': {
       const c = card(p, cmd.args.pageId),

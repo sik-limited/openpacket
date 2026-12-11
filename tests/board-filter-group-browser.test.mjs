@@ -158,6 +158,115 @@ test('zoom retains selection, coordinates and locks', async () => {
   }
 })
 
+test('zoom uses native canvas HTML when available and preserves drag and the sandboxed fallback', async () => {
+  let project = await call('create_project', { title: '확대 미리보기' })
+  const projectId = project.id
+  const pageId = project.order[0]
+  project = await call('patch_page', {
+    projectId, pageId, expectedRevision: project.revision,
+    operations: [{ op: 'set', part: 'html', text: '<h1>확대할 슬라이드</h1>' }]
+  })
+  const page = await browser.newPage({ locale: 'ko-KR', viewport: { width: 1300, height: 900 } })
+  try {
+    await page.addInitScript(() => {
+      const prototype = CanvasRenderingContext2D.prototype
+      const draw = prototype.drawElementImage
+      if (typeof draw !== 'function') return
+      window.slidePaints = 0
+      prototype.drawElementImage = function (element, ...args) {
+        const result = draw.call(this, element, ...args)
+        if (element instanceof HTMLIFrameElement) window.slidePaints++
+        return result
+      }
+    })
+    await page.goto(`${origin}/p/${projectId}`)
+    await page.waitForFunction(() => document.querySelector('main canvas')?.width > 300)
+    const canvas = await page.locator('main canvas').boundingBox()
+    const x = canvas.x + canvas.width / 2
+    const y = canvas.y + canvas.height / 2
+    const native = await page.locator('main canvas').getAttribute('content') === 'drawable'
+    const frameSelector = native ? 'main canvas iframe' : '.board-preview iframe'
+    assert.equal(await page.locator('main iframe').count(), 0)
+    await page.mouse.move(x, y)
+    await page.mouse.wheel(0, -350)
+    const iframe = page.locator(frameSelector)
+    await iframe.waitFor()
+    assert.equal(await iframe.getAttribute('sandbox'), native ? 'allow-same-origin' : 'allow-scripts')
+    assert.equal(await page.locator('main iframe').count(), 1)
+    const heading = page.frameLocator(frameSelector).locator('h1')
+    assert.equal(await heading.textContent(), '확대할 슬라이드')
+    await page.waitForFunction(({ x, y, native }) => {
+      const canvas = document.querySelector('main canvas')
+      const box = canvas.getBoundingClientRect()
+      const ratio = canvas.width / box.width
+      return document.elementFromPoint(x, y) === canvas && (native
+        ? window.slidePaints > 0
+        : canvas.getContext('2d').getImageData((x - box.x) * ratio, (y - box.y) * ratio, 1, 1).data[3] === 0)
+    }, { x, y, native })
+    const move = page.waitForResponse((r) => isCommand(r.request(), 'move_page') && r.ok())
+    await page.mouse.down()
+    await page.mouse.move(x + 28, y + 20, { steps: 4 })
+    await page.mouse.up()
+    await move
+    project = await call('get_project', { projectId })
+    assert.ok(project.pages[0].x > 0 && project.pages[0].y > 0)
+
+    await call('patch_page', {
+      projectId, pageId, expectedRevision: project.revision,
+      operations: [{ op: 'set', part: 'js', text: "document.querySelector('h1').textContent = '갱신된 슬라이드'" }]
+    })
+    const fallback = page.locator('.board-preview iframe')
+    await page.frameLocator('.board-preview iframe').getByText('갱신된 슬라이드', { exact: true }).waitFor()
+    assert.equal(await fallback.getAttribute('sandbox'), 'allow-scripts')
+    assert.equal(await page.locator('main iframe').count(), 1)
+    await button(page, '전체 맞춤').click()
+    await fallback.waitFor({ state: 'detached' })
+  } finally {
+    await page.close()
+  }
+})
+
+test('zoom renders an unselected slide and reuses its preview when zooming back in', async () => {
+  let project = await call('create_project', { title: '대지 미리보기' })
+  const projectId = project.id
+  project = await call('add_page', {
+    projectId,
+    expectedRevision: project.revision,
+    title: '두 번째 장',
+    html: '<h1>선택하지 않은 슬라이드</h1>'
+  })
+  const [first, second] = project.order
+  const page = await browser.newPage({ locale: 'ko-KR', viewport: { width: 1300, height: 900 } })
+  let requests = 0
+  page.on('request', (request) => {
+    if (isCommand(request, 'get_presentation_page') && request.postDataJSON().args.pageId === second) requests++
+  })
+  try {
+    await page.goto(`${origin}/p/${projectId}`)
+    await page.waitForFunction(() => document.querySelector('main canvas')?.width > 300)
+    const canvas = await page.locator('main canvas').boundingBox()
+    const width = 372 + 294
+    const zoom = Math.min(1.2, (canvas.width - 72) / width, (canvas.height - 105) / (165.375 + 36))
+    const x = canvas.x + (canvas.width - width * zoom) / 2 + (372 + 147) * zoom
+    const y = canvas.y + canvas.height / 2 - 18 + 18 * zoom
+    const heading = page.frameLocator('main iframe').getByText('선택하지 않은 슬라이드', { exact: true })
+    const zoomToSecond = async () => {
+      await page.mouse.move(x, y)
+      await page.mouse.wheel(0, -740)
+      await heading.waitFor({ state: 'attached' })
+    }
+    await zoomToSecond()
+    assert.equal(await page.locator(`#slide-${first}`).getAttribute('aria-current'), 'true')
+    assert.equal(requests, 1)
+    await button(page, '전체 맞춤').click()
+    await page.locator('main iframe').first().waitFor({ state: 'detached' })
+    await zoomToSecond()
+    assert.equal(requests, 1)
+  } finally {
+    await page.close()
+  }
+})
+
 test('board toolbar selects all slides and restores focus on Escape', async () => {
   const { p, projectId } = await fixture()
   const page = await browser.newPage({

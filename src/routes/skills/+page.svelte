@@ -9,13 +9,17 @@
   import Dialog from '#lib/Dialog.svelte'
   import { api } from '#lib/client.ts'
   import type { Skill } from '#lib/server/domains/authoring-skills/catalog.ts'
+  import type { SkillScope } from '#lib/server/commands/feature-skills.ts'
 
   const template = '---\nname: \ndescription: \n---\n\n'
-  type SkillSummary = Pick<Skill, 'id' | 'name' | 'description'>
+  type ScopedSkill = Skill & { scope: SkillScope }
+  type SkillSummary = Pick<ScopedSkill, 'id' | 'name' | 'description' | 'scope'>
+  const scopeLabels = { shared: m.gallery_skill_shared(), personal: m.gallery_skill_personal() }
+  const scopes = ['shared', 'personal'] as const
   const detailUrl = (id: string) => workspaceUrl('/skills?id=' + encodeURIComponent(id))
   let skills = $state.raw<SkillSummary[]>([])
   let skillId = $state<string | null>(null)
-  let selected = $state.raw<Skill>()
+  let selected = $state.raw<ScopedSkill>()
   let cloneFrom = $state.raw<Skill>()
   let conflict = $state.raw<Skill>()
   let creating = $state(false)
@@ -31,7 +35,7 @@
   let requestId = 0
   const dirty = $derived(creating || draft !== (selected?.body ?? ''))
 
-  function select(skill?: Skill) {
+  function select(skill?: ScopedSkill) {
     selected = skill
     creating = false
     cloneFrom = conflict = undefined
@@ -45,7 +49,7 @@
     const id = skillId
     try {
       if (id) {
-        const result = await api<Skill>('get_skill_file', { id })
+        const result = await api<ScopedSkill>('get_skill_file', { id })
         if (request !== requestId || dirty || saving) return
         select(result)
       } else {
@@ -137,12 +141,12 @@
     conflict = undefined
     try {
       const result = creating
-        ? await api<{ skill: Skill }>('create_skill_file', {
+        ? await api<{ skill: ScopedSkill }>('create_skill_file', {
             body: draft,
             cloneFrom: cloneFrom?.id,
             sourceHash: cloneFrom?.hash
           })
-        : await api<{ skill: Skill }>('update_skill_file', {
+        : await api<{ skill: ScopedSkill }>('update_skill_file', {
             id: selected?.id,
             body: draft,
             expectedHash: selected?.hash
@@ -158,6 +162,24 @@
         conflict = (e.details as { current?: Skill } | undefined)?.current
       message = (e as Error).message
       return false
+    } finally {
+      saving = false
+    }
+  }
+
+  async function changeScope(event: Event) {
+    const input = event.currentTarget as HTMLSelectElement
+    const current = selected
+    if (!current || saving || dirty || current.readOnly) return
+    const scope = input.value as SkillScope
+    saving = true
+    message = ''
+    try {
+      const updated = await api<ScopedSkill>('set_skill_scope', { id: current.id, scope, expectedHash: current.hash })
+      if (skillId === current.id) select(updated)
+    } catch (error) {
+      input.value = current.scope
+      message = (error as Error).message
     } finally {
       saving = false
     }
@@ -199,6 +221,7 @@
       {:else if selected}
         <button
           class="icon"
+          disabled={saving}
           title={m.gallery_duplicate()}
           aria-label={m.gallery_duplicate_skill()}
           onclick={duplicate}
@@ -231,14 +254,22 @@
   {#if !skillId && !creating}
     {#if skills.length}
       <nav aria-label={m.gallery_skill_list()}>
-        {#each skills as skill (skill.id)}
-          <a href={detailUrl(skill.id)}>
-            <span>
-              <strong>{skill.name}</strong>
-              {#if skill.description}<span class="single">{skill.description}</span>{/if}
-            </span>
-            <ChevronRight size={16} aria-hidden="true" />
-          </a>
+        {#each scopes as scope (scope)}
+          {@const group = skills.filter((skill) => skill.scope === scope)}
+          {#if group.length}
+            <section class="skill-group">
+              <h2>{scopeLabels[scope]}</h2>
+              {#each group as skill (skill.id)}
+                <a href={detailUrl(skill.id)}>
+                  <span>
+                    <strong>{skill.name}</strong>
+                    {#if skill.description}<span class="single">{skill.description}</span>{/if}
+                  </span>
+                  <ChevronRight size={16} aria-hidden="true" />
+                </a>
+              {/each}
+            </section>
+          {/if}
         {/each}
       </nav>
     {:else if loaded && !loadError}
@@ -265,6 +296,17 @@
         <button onclick={() => create(draft.replace(/^name:[^\r\n]*/m, 'name: '))}>
           {m.gallery_save_as()}
         </button>
+      {/if}
+      {#if !creating && selected && !selected.readOnly}
+        <div class="skill-scope">
+          <label>
+            {m.gallery_skill_scope()}
+            <select value={selected.scope} onchange={changeScope} disabled={dirty || saving} aria-describedby="skill-scope-help">
+              {#each scopes as scope (scope)}<option value={scope}>{scopeLabels[scope]}</option>{/each}
+            </select>
+          </label>
+          <p class="helper" id="skill-scope-help">{m.gallery_skill_scope_help()}</p>
+        </div>
       {/if}
       <textarea
         aria-label={m.gallery_skill_source()}
@@ -337,6 +379,10 @@
     border-radius: 12px;
     color: var(--muted);
   }
+  .skill-group + .skill-group { margin-block-start: 24px; }
+  .skill-group h2 { font-size: 15px; }
+  .skill-scope { display: grid; gap: 8px; margin-block-end: 16px; }
+  .skill-scope label { max-inline-size: 300px; }
   nav a:hover,
   nav a:focus-visible {
     background: var(--subtle);

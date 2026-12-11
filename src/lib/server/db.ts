@@ -31,7 +31,8 @@ function open() {
   CREATE TABLE IF NOT EXISTS versions(version INTEGER PRIMARY KEY, source TEXT NOT NULL, wiki TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS history(project TEXT NOT NULL,revision INTEGER NOT NULL,at INTEGER NOT NULL,kind TEXT NOT NULL,label TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(project, revision));
   CREATE INDEX IF NOT EXISTS history_steps ON history(project,revision,kind);
-  CREATE TABLE IF NOT EXISTS sample_setup(id INTEGER PRIMARY KEY CHECK (id = 1));`)
+  CREATE TABLE IF NOT EXISTS sample_setup(id INTEGER PRIMARY KEY CHECK (id = 1));
+  CREATE TABLE IF NOT EXISTS shared_skills(id TEXT PRIMARY KEY) WITHOUT ROWID;`)
   initializeAssets(db)
   initializeSubmissions(db)
   initializeMemory(db)

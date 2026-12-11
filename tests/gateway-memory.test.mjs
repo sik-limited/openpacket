@@ -27,7 +27,7 @@ test('catalog, compact MCP, CLI and API share policy, edits, receipts and confli
     direct
   )
   assert.equal((await call('find_commands', { limit: 100 }, 200, true)).total, Object.keys(tools).length)
-  assert.equal((await fetch(origin + '/api/commands/set_authoring_skill')).status, 403)
+  assert.equal((await fetch(origin + '/api/commands/set_authoring_skill')).status, 404)
   assert.equal(
     (
       await fetch(origin + '/api/commands/patch_page', {
@@ -44,7 +44,8 @@ test('catalog, compact MCP, CLI and API share policy, edits, receipts and confli
     (await call('read_portfolio', { name: 'create_project', args: { title: 'deny' } }, 400)).code,
     'invalid_request'
   )
-  await call('change_portfolio', { name: 'set_authoring_skill', args: {} }, 403)
+  await call('change_portfolio', { name: 'set_authoring_skill', args: {} }, 404)
+  await call('change_portfolio', { name: 'set_skill_scope', args: {} }, 403)
   await call('change_portfolio', { name: 'change_portfolio', args: {} }, 404)
   await call('__proto__', {}, 404)
   const p = await call('create_project', { title: 'cover' }, 200, false, 'create')

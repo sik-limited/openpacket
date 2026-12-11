@@ -34,7 +34,6 @@ import {
   applyChangeProposal,
   type ProposalCommandsDependencies
 } from '../domains/review/proposal-commands'
-import { snapshotSkill } from '../domains/authoring-skills/bindings'
 import { enforceDependencies, validateDependencyGraph } from '../../domains/sequences/dependencies'
 import type { EditorEdit } from '../../commands/editor'
 import { append, card, checkpoint, create, db, readProject, source, store, validOrder } from '../db'
@@ -226,21 +225,6 @@ export function applyEdit(cmd: EditorEdit): { project: Project; extras?: Record<
       c.title = s.title
       c.version = store(p.id, c.id, s)
       label = m.app_history_edited_slide({ title: c.title })
-      break
-    }
-    case 'set_authoring_skill': {
-      const { pageId, mode, skillId } = cmd.args
-      if (pageId) card(p, pageId)
-      if (!pageId && mode === 'inherit') throw Error(m.app_db_skill_cannot_inherit())
-      if ((mode === 'skill') !== !!skillId) throw Error(m.app_db_skill_mismatch())
-      const snapshot = skillId ? snapshotSkill(skillId) : undefined
-      const bindings = (p.authoringSkills ??= { snapshots: {}, pages: {} })
-      const key = snapshot ? `${snapshot.id}@${snapshot.hash}` : undefined
-      if (snapshot && key) bindings.snapshots[key] = snapshot
-      if (pageId) bindings.pages[pageId] = mode === 'skill' ? { mode, hash: key } : { mode }
-      else if (key) bindings.defaultHash = key
-      else delete bindings.defaultHash
-      label = pageId ? m.app_history_page_skill() : m.app_history_project_skill()
       break
     }
     case 'create_change_proposal':

@@ -6,8 +6,9 @@
     title,
     close,
     children,
-    width = 450
-  }: { title: string; close: () => void; children: Snippet; width?: number } = $props()
+    width = 450,
+    height
+  }: { title: string; close: () => void; children: Snippet; width?: number; height?: number } = $props()
   let dialog: HTMLDialogElement
   onMount(() => {
     dialog.showModal()
@@ -18,8 +19,10 @@
 
 <dialog
   bind:this={dialog}
+  class:fixed-height={height !== undefined}
   aria-label={title}
   style:max-width={width + 'px'}
+  style:height={height === undefined ? undefined : height + 'px'}
   oncancel={(e) => {
     e.preventDefault()
     close()
@@ -46,6 +49,11 @@
   }
   dialog::backdrop {
     background: #18192840;
+  }
+  .fixed-height[open] {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    overflow: hidden;
   }
   .head {
     margin-bottom: 18px;

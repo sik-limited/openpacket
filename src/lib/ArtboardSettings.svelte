@@ -1,7 +1,6 @@
 <script lang="ts">
   import { m } from '#lib/paraglide/messages.js'
   import { untrack } from 'svelte'
-  import Dialog from './Dialog.svelte'
   import PageSizePicker from './PageSizePicker.svelte'
   import { formatSize, pageSizeOf, sameSize, type PageSize } from './page-format'
   import type { Project } from './types'
@@ -63,11 +62,10 @@
   }
 </script>
 
-<Dialog title={m.size_title()} {close}>
-  <form class="stack" onsubmit={apply}>
+<form class="stack" onsubmit={apply}>
     <label>
       {m.size_scope()}
-      <select data-focus value={scope} onchange={(e) => changeScope(e.currentTarget.value as typeof scope)}>
+      <select value={scope} onchange={(e) => changeScope(e.currentTarget.value as typeof scope)}>
         <option value="all">{m.size_all()}</option>
         <option value="current">{m.gallery_current_slide()}</option>
         {#if selection.length > 1 || (selection.length === 1 && selection[0] !== current)}
@@ -93,8 +91,7 @@
       <button type="button" onclick={close}>{m.gallery_cancel()}</button>
       <button class="primary" disabled={stale || busy || unchanged}>{m.size_apply()}</button>
     </div>
-  </form>
-</Dialog>
+</form>
 
 <style>
   .inherit {

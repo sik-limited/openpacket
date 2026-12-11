@@ -714,35 +714,19 @@ test('prerequisite and companion checks report missing slides and enforce orderi
   assert.deepEqual(warning.missingCompanions, [companion])
 })
 
-test('authoring skill selection is scoped, versioned and leaves slide content unchanged', async () => {
-  let p = await call('create_project', { title: '작성 지침' })
-  const projectId = p.id,
-    first = p.order[0],
-    skillId = 'repository:portfolio-case-study'
-  p = await call('add_page', { projectId, expectedRevision: p.revision, title: '표지' })
-  const cover = p.order[1]
-  const original = await call('get_page', { projectId, pageId: first })
-  await call('get_authoring_skill', { projectId, skillId: 'personal:not-connected' }, 400)
-  p = await call('set_authoring_skill', { projectId, expectedRevision: p.revision, mode: 'skill', skillId })
-  const inherited = await call('get_authoring_skill', { projectId, pageId: first })
-  assert.equal(inherited.mode, 'inherit')
-  assert.equal(inherited.skill.id, skillId)
-  p = await call('set_authoring_skill', {
-    projectId,
-    expectedRevision: p.revision,
-    pageId: cover,
-    mode: 'none'
-  })
-  assert.equal((await call('get_authoring_skill', { projectId, pageId: cover })).skill, null)
-  assert.equal((await call('get_page', { projectId, pageId: first })).html, original.html)
-  assert.equal(
-    (await call('get_page', { projectId, pageId: first })).authoringSkill.hash,
-    inherited.skill.hash
-  )
-  assert.deepEqual(p.order, [first, cover])
-  const list = await call('list_authoring_skills', { projectId })
-  assert.ok(list.some((skill) => skill.id === skillId))
+test('workspace authoring skill reads leave project and slide revisions unchanged', async () => {
+  const project = await call('create_project', { title: '작성 지침' })
+  const projectId = project.id, pageId = project.order[0], skillId = 'repository:portfolio-case-study'
+  const original = await call('get_page', { projectId, pageId })
+  const list = await call('list_authoring_skills', { query: 'portfolio-case-study' })
+  assert.ok(list.some((skill) => skill.id === skillId && skill.scope === 'shared'))
   assert.ok(list.every((skill) => !Object.hasOwn(skill, 'body')))
+  const { skill } = await call('get_authoring_skill', { skillId })
+  assert.equal(skill.id, skillId)
+  assert.match(skill.hash, /^[a-f0-9]{64}$/)
+  await call('set_authoring_skill', { projectId, pageId, expectedRevision: project.revision, mode: 'skill', skillId }, 404)
+  assert.deepEqual(await call('get_project', { projectId }), project)
+  assert.deepEqual(await call('get_page', { projectId, pageId }), original)
 })
 
 test('locked artboards remain fixed through alignment and reject direct movement', async () => {

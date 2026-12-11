@@ -71,23 +71,6 @@ export const editorTools = {
     true
   ),
   rename_project: tool('Rename the project.', { ...write, title }, true),
-  list_authoring_skills: tool(
-    'List bundled OpenPacket skills and repository skills linked to this project.',
-    {
-      ...read,
-      query: z.string().max(500).optional()
-    }
-  ),
-  get_authoring_skill: tool(
-    'Read the selected version of a project or page authoring skill, or an allowed candidate.',
-    { ...read, pageId: id.optional(), skillId: id.optional() }
-  ),
-  set_authoring_skill: tool(
-    'Select, disable or inherit an authoring skill. This does not change slide content.',
-    { ...write, pageId: id.optional(), mode: z.enum(['inherit', 'none', 'skill']), skillId: id.optional() },
-    true,
-    true
-  ),
   get_page: tool('Read a slide source, optionally from a historical project revision.', {
     ...read,
     pageId: id,

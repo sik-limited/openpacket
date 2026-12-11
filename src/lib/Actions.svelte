@@ -12,6 +12,7 @@
   import ChangeReview from './domains/review/ui/ChangeReview.svelte'
   import ExportDialog from './domains/delivery/ui/ExportDialog.svelte'
   import AppliedRules from './domains/sequences/ui/AppliedRules.svelte'
+  import PresentationSettings from './domains/sequences/ui/PresentationSettings.svelte'
   import SubmissionList from './domains/delivery/ui/SubmissionList.svelte'
   import { saveDownload } from './domains/delivery/download'
   import ArchiveAction from './domains/library/ui/ArchiveAction.svelte'
@@ -39,14 +40,14 @@
     history: m.gallery_history(),
     library: m.gallery_all_slides(),
     export: m.gallery_export(),
-    rename: m.gallery_rename_project(),
     review: m.gallery_review_changes()
   }
   let busy = $state(false),
     error = $state(''),
     query = $state('')
-  let name = $state(untrack(() => (modal === 'rename' ? p.title : '')))
+  let name = $state('')
   let mode = $state<'new' | 'rename' | 'remove' | 'copy' | ''>('')
+  let presentationDetails = $state(false)
   let target = $state<SlideGroup>()
   const relations = $derived(
     Object.entries(p.dependencies ?? {}).flatMap(([pageId, links]) =>
@@ -197,24 +198,9 @@
   }
 </script>
 
-<Dialog title={headings[modal]} {close} width={modal === 'export' || modal === 'rename' ? 430 : 520}>
+<Dialog title={headings[modal]} {close} width={modal === 'export' ? 430 : 520}>
   <div class="stack">
-    {#if modal === 'rename'}
-      <form
-        class="stack"
-        onsubmit={(e) => {
-          e.preventDefault()
-          commit('rename_project', { title: name })
-        }}
-      >
-        <input data-focus aria-label={m.gallery_project_name()} bind:value={name} maxlength="140" /><button
-          class="primary"
-          disabled={!name.trim() || busy}
-        >
-          {m.gallery_confirm_rename()}
-        </button>
-      </form>
-    {:else if modal === 'library'}
+    {#if modal === 'library'}
       <input
         data-focus
         type="search"
@@ -340,12 +326,7 @@
             </button>
           </div>
           {#if p.defaultRules}
-            <AppliedRules
-              rules={p.defaultRules}
-              pages={map}
-              {busy}
-              change={(rules) => updateRules(null, rules)}
-            />
+            <AppliedRules rules={p.defaultRules} pages={map} {busy} change={(rules) => updateRules(null, rules)} />
           {/if}
           {#each p.slideGroups as slideGroup (slideGroup.id)}
             <div class="row slideGroup">
@@ -434,6 +415,12 @@
             </div>
           </details>
         {/if}
+        <details class="relations" bind:open={presentationDetails}>
+          <summary>{m.editor_group_values()}</summary>
+          {#if presentationDetails}
+            <div class="scroll"><PresentationSettings project={p} pageId={id} {write} /></div>
+          {/if}
+        </details>
         <button class="primary" onclick={() => manageGroup('new')}>
           <Plus size={16} />{m.gallery_new_group()}
         </button>

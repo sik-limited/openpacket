@@ -62,6 +62,7 @@ const skill = z.looseObject({
   description: text,
   body: text,
   hash: text,
+  scope: z.enum(['personal', 'shared']).optional(),
   readOnly: z.literal(true).optional()
 })
 const savedSkill = z.looseObject({ skill, reused: z.boolean() })
@@ -134,6 +135,7 @@ const specific = {
   get_skill_file: skill,
   create_skill_file: savedSkill,
   update_skill_file: savedSkill,
+  set_skill_scope: skill,
   review_recommendation: z.looseObject({
     revision,
     requirements: z.array(

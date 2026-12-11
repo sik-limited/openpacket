@@ -19,7 +19,10 @@ import { listProjectAssets, downloadAsset, downloadThumbnail, uploadAsset } from
 import { exportPortfolio } from './feature-export'
 import { saveSubmission, projectSubmissions, getSubmission } from './feature-submissions'
 import { backupProject, restoreProject } from './feature-backup'
-import { skillFiles, skillFile, createSkillFile, updateSkillFile } from './feature-skills'
+import {
+  skillFiles, skillFile, createSkillFile, updateSkillFile,
+  listAuthoringSkills, getAuthoringSkill, setSkillScope
+} from './feature-skills'
 
 import {
   beginUpload,
@@ -108,6 +111,10 @@ export async function executeFeature(cmd: FeatureCommand, profile: Profile, requ
       return backupProject(cmd.args, profile)
     case 'restore_backup':
       return restoreProject(cmd.args, profile)
+    case 'list_authoring_skills':
+      return listAuthoringSkills(cmd.args, profile)
+    case 'get_authoring_skill':
+      return getAuthoringSkill(cmd.args, profile)
     case 'list_skill_files':
       return skillFiles()
     case 'get_skill_file':
@@ -116,5 +123,7 @@ export async function executeFeature(cmd: FeatureCommand, profile: Profile, requ
       return createSkillFile(cmd.args)
     case 'update_skill_file':
       return updateSkillFile(cmd.args)
+    case 'set_skill_scope':
+      return setSkillScope(cmd.args)
   }
 }

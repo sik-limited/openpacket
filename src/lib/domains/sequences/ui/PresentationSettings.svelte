@@ -150,9 +150,10 @@
         </option>{/each}
     </select>
   </label>
-  <label>
+  <label class="check">
     <input
       type="checkbox"
+      disabled={busy}
       checked={numberCover}
       onchange={(e) =>
         submit('set_presentation_numbering', {
@@ -186,7 +187,7 @@
       {m.editor_period()} <input bind:value={period} />
     </label>{/if}
   <button
-    disabled={busy || !key}
+    disabled={busy || !key.trim() || (kind === 'metric' && (!caseId.trim() || !period.trim()))}
     onclick={() =>
       submit('set_common_value', { key, value, kind, ...(kind === 'metric' ? { caseId, period } : {}) })}
   >
@@ -198,18 +199,27 @@
 <style>
   section {
     display: grid;
-    gap: 8px;
+    gap: 12px;
   }
   label {
     display: grid;
     gap: 4px;
   }
-  input,
-  select,
-  textarea {
-    font: inherit;
-    max-width: 100%;
-    padding: 6px;
+  .check {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    justify-self: start;
+    gap: 8px;
+    min-block-size: 28px;
+  }
+  .check input {
+    inline-size: 16px;
+    block-size: 16px;
+    accent-color: var(--accent);
+  }
+  h3:not(:first-child) {
+    border-block-start: 1px solid #e5e5e9;
+    padding-block-start: 16px;
   }
   textarea {
     min-height: 70px;
