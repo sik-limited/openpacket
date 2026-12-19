@@ -1,0 +1,13 @@
+:root {
+  --color-ink: #1d1b26;
+  --color-accent: #0f7b6c;
+  --color-warning: #b35c00;
+  --color-danger: #c0283d;
+  --color-surface: #ffffff;
+  --color-canvas: #f6f5f8;
+  --color-muted: #6b6878;
+  --radius-control: 10px;
+  --radius-card: 16px;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 8%);
+  --font-size-ui: 14px;
+}

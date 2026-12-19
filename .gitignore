@@ -1,0 +1,54 @@
+node_modules/
+.svelte-kit/
+/src/lib/paraglide/
+/project.inlang/cache/
+build/
+test-results/
+playwright-report/
+coverage/
+*.log
+.DS_Store
+/docs/
+
+# Local portfolios, backups and export folders
+.data/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+openpacket-backup*.json
+*.opbackup
+/exports/
+
+# Shared skills: the bundled writing example and the portfolio persona skills.
+/.agents/skills/*
+!/.agents/skills/portfolio-case-study/
+!/.agents/skills/README.md
+!/.agents/skills/portfolio-director/
+!/.agents/skills/portfolio-evidence-researcher/
+!/.agents/skills/portfolio-ui-showcase/
+!/.agents/skills/portfolio-copy-editor/
+!/.agents/skills/portfolio-slide-producer/
+!/.agents/skills/portfolio-appeal-reviewer/
+
+# Keep local deck drafts, render output and reports outside shared skill sources.
+/.agents/skills/portfolio-*/*
+!/.agents/skills/portfolio-*/SKILL.md
+!/.agents/skills/portfolio-*/references/
+!/.agents/skills/portfolio-*/assets/
+!/.agents/skills/portfolio-*/evals/
+!/.agents/skills/portfolio-*/scripts/
+/.agents/skills/**/__pycache__/
+/.agents/skills/**/*.pyc
+
+# Local credentials and tool configuration
+.env*
+!.env.example
+*.pem
+*.key
+/.mcp.json
+/.codex/
+/.claude/launch.json
+
+# Local planning notes
+/plans/

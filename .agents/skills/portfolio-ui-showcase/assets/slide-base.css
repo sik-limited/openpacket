@@ -1,0 +1,52 @@
+/* Slide chrome and frames for 1920x1080 portfolio slides.
+   Set --accent per deck. Drawn product UI goes inside .mini (exempt from page type rules).
+   Page type scale: 14 / 18 / 22 / 26 / 48 px. */
+*{box-sizing:border-box;margin:0;padding:0}
+.slide{--ink:#17191b;--mute:#41474a;--soft:#5b6367;--line:#d1d5d4;--accent:#aa490b;--wash:#f6f1eb;position:relative;isolation:isolate;width:1920px;height:1080px;overflow:hidden;background:#fff;color:var(--ink);font:400 22px/1.55 var(--font,system-ui),sans-serif;letter-spacing:-.012em;font-synthesis:none;word-break:keep-all;line-break:strict;font-variant-numeric:tabular-nums}
+.top{position:absolute;top:65px;left:160px;right:104px;display:flex;align-items:center;justify-content:space-between;font-size:18px;line-height:1.35;font-weight:700;letter-spacing:0}
+.top .eyebrow{color:var(--ink)}
+.top b{color:var(--accent)}
+.top i{font-style:normal;color:#a1a6a4;margin:0 18px;font-weight:400}
+.top span:last-child{font-weight:400;color:var(--soft)}
+h1,h2,h3,b,strong{font-weight:700}
+.head{position:absolute;left:160px;right:104px;top:148px}
+.head h1{font-size:48px;line-height:1.24;letter-spacing:-.025em;white-space:nowrap}
+.head p{margin-top:16px;font-size:22px;line-height:1.55;color:var(--mute);max-width:1500px;text-wrap:pretty}
+.rail{position:absolute;inset:0 auto 0 0;width:96px;height:1080px;display:grid;place-items:center;background:#fff;box-shadow:inset -1px 0 #e7e8e6;color:#151515;z-index:5}
+.rail svg{display:block;fill:currentColor}
+.rail .counter{position:absolute;top:101px;left:0;width:100%;display:flex;flex-direction:column;align-items:center;gap:9px;line-height:1.2;font-variant-numeric:tabular-nums;letter-spacing:.045em}
+.rail .current{font-weight:700;font-size:22px}
+.rail .total{font-size:18px;font-weight:400;color:#697075;border-top:1px solid #bfc4c6;padding-top:9px;width:29px;text-align:center}
+.rail .vertical{position:absolute;left:48px;bottom:118px;white-space:nowrap;transform-origin:0 100%;transform:rotate(-90deg) translateY(50%);font-size:18px;line-height:1.25;font-weight:500;letter-spacing:.05em;color:#666d71}
+/* stage: drawn product UI lives here and runs off the bottom edge */
+.stage{position:absolute;left:96px;right:0;top:330px;bottom:0;overflow:hidden}
+.stage.wash{background:linear-gradient(#f4f3f0,#efede9)}
+/* callouts: 18px label + 18px line, outside the drawn UI */
+.note{position:absolute;width:330px;display:grid;gap:6px;z-index:3}
+.note b{font-size:18px;line-height:1.4;color:var(--ink);display:flex;align-items:center;gap:10px}
+.note b::before{content:attr(data-n);display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:50%;background:var(--ink);color:#fff;font-size:14px;font-weight:700;letter-spacing:0}
+.note p{font-size:18px;line-height:1.55;color:var(--mute);padding-left:38px}
+.pin{position:absolute;z-index:4;width:28px;height:28px;border-radius:50%;background:var(--ink);color:#fff;font:700 14px/28px var(--font,system-ui),sans-serif;text-align:center;letter-spacing:0;box-shadow:0 0 0 4px #fff,0 6px 14px #0003}
+.tag{position:absolute;z-index:3;font-size:14px;line-height:1.4;font-weight:700;letter-spacing:.04em;color:var(--soft);text-transform:uppercase}
+/* frames: wrap the whole frame in .mini (<div class="mini"><div class="win">…) so its own type sizes are exempt from page sizes */
+.win{position:absolute;overflow:hidden;background:#fff;border-radius:14px;box-shadow:0 0 0 1px rgba(0,0,0,.07),0 30px 60px -12px rgba(50,50,93,.22),0 18px 36px -18px rgba(0,0,0,.25)}
+.win-bar{height:40px;display:flex;align-items:center;gap:7px;padding:0 16px;border-bottom:1px solid rgba(0,0,0,.06);background:#f7f7f7;position:relative}
+.win-bar i{width:11px;height:11px;border-radius:50%;background:#ff5f57;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.12)}
+.win-bar i:nth-child(2){background:#febc2e}.win-bar i:nth-child(3){background:#28c840}
+.win-bar em{position:absolute;left:50%;transform:translateX(-50%);font:600 13px/1 var(--font,system-ui),sans-serif;font-style:normal;color:#262628;letter-spacing:-.01em}
+.phone{position:absolute;width:390px;border-radius:58px;padding:11px;background:#1c1c1e;box-shadow:0 0 0 1.5px #3a3a3d,0 40px 80px -16px rgba(50,50,93,.28),0 24px 48px -24px rgba(0,0,0,.35)}
+.phone .scr{position:relative;border-radius:47px;overflow:hidden;background:#fff;height:100%}
+.phone .sb{position:absolute;top:0;left:0;right:0;height:50px;display:flex;align-items:center;justify-content:space-between;padding:4px 30px 0 40px;font:600 15px/1 -apple-system,var(--font,system-ui),sans-serif;letter-spacing:0;z-index:3}
+.phone .sb::after{content:'';width:26px;height:12px;border-radius:4px;border:1.5px solid currentColor;opacity:.9}
+.phone .island{position:absolute;top:11px;left:50%;transform:translateX(-50%);width:104px;height:31px;border-radius:16px;background:#000;z-index:4}
+.phone .home{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);width:128px;height:5px;border-radius:3px;background:#111;z-index:4}
+/* bento: tiles share radius, gap, padding and copy position (top) */
+.bento{position:absolute;left:160px;right:104px;top:316px;bottom:56px;display:grid;gap:16px;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr))}
+.tile{position:relative;overflow:hidden;border-radius:22px;background:#f3f3f2}
+.tile.dark{background:#17191b}
+.tile .copy{position:relative;z-index:2;padding:26px 30px 0;font-size:22px;line-height:1.45;color:#6a7175;text-wrap:pretty}
+.tile .copy b{color:var(--ink);font-weight:700}
+.tile.dark .copy{color:#9aa0a4}.tile.dark .copy b{color:#fff}
+.tile .lead{padding:26px 30px 0;font-size:22px;line-height:1.45;color:#6a7175}
+.tile .num{padding:4px 30px 0;font-size:48px;line-height:1.2;font-weight:700;letter-spacing:-.03em;color:var(--ink);white-space:nowrap}
+.tile .num small{font-size:26px;letter-spacing:-.01em}

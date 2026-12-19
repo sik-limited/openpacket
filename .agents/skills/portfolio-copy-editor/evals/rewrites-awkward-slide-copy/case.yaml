@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: rewrites-awkward-slide-copy
+expected_outcome: |
+  rewritten.txt keeps the same slides and tags, removes negation contrasts, parallel and question titles,
+  causative "~하게 했다" endings, abstract nouns and meta guide sentences, keeps every number,
+  and report.md explains why each line was awkward with a before/after pattern count.
+context:
+  scaffold_script: place-files.sh

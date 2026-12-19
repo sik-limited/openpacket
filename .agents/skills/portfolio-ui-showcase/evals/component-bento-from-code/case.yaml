@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: component-bento-from-code
+expected_outcome: |
+  A single 1920x1080 slide that shows the components as atomic pieces in a bento grid,
+  with drawn UI wrapped in an exempt container, real token colors and real ko.json strings,
+  no screenshots, and page text only in the allowed sizes.
+context:
+  scaffold_script: place-files.sh

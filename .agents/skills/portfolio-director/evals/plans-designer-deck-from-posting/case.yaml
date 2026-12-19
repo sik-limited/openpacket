@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: plans-designer-deck-from-posting
+expected_outcome: |
+  plan.md has a slide table with 10-15 main slides built around design results stitched across projects,
+  a source for every slide, follow-on capability sections, one group structure,
+  and it does not claim the unmet 7-year requirement or call the pre-release project shipped.
+context:
+  scaffold_script: place-files.sh
