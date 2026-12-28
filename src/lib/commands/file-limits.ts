@@ -1,0 +1,1 @@
+export const MAX_TRANSFER_BYTES = 256_000_000

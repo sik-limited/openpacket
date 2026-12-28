@@ -1,0 +1,16 @@
+[
+ {
+  "id": "T2",
+  "label": "직역투: 눌러 볼 수 있는(시안을 직접 눌러 보는 덱의 예)",
+  "regex": "눌러\\s*볼\\s*수\\s*있는",
+  "titles_only": false,
+  "fail": true
+ },
+ {
+  "id": "M4",
+  "label": "화면 설명 캡션(실제 편집·실행 화면, 배율 N%)",
+  "regex": "실제\\s*(?:편집|실행)\\s*화면|배율\\s*\\d+%",
+  "titles_only": false,
+  "fail": true
+ }
+]
