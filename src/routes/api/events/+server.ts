@@ -2,7 +2,7 @@ import { eventStream } from '#lib/server/event-stream.ts'
 import { presence } from '#lib/commands/runtime.ts'
 import { updatePresence } from '#lib/server/commands/live.ts'
 import { failure, OperationError } from '#lib/server/commands/errors.ts'
-import { allowedProjects, streamProfile, profileFor, viewerCookie } from '#lib/server/commands/access.ts'
+import { allowedProjects, streamExpiry, streamProfile, profileFor, viewerCookie } from '#lib/server/commands/access.ts'
 import { workspaceEvents, readProject } from '#lib/server/db.ts'
 import type { RequestHandler } from '@sveltejs/kit'
 export const POST: RequestHandler = async ({ request }) => {
@@ -16,7 +16,8 @@ export const POST: RequestHandler = async ({ request }) => {
 
 export const GET: RequestHandler = ({ request, url, cookies }) => {
   const events = workspaceEvents()
-  const permitted = allowedProjects(streamProfile(request, cookies.get(viewerCookie())))
+  const viewer = cookies.get(viewerCookie())
+  const permitted = allowedProjects(streamProfile(request, viewer))
   const project = url.searchParams.get('id')
   let revision = 0
   if (project) {
@@ -42,5 +43,5 @@ export const GET: RequestHandler = ({ request, url, cookies }) => {
       events.off('change', changed)
       events.off('presence', presenceChanged)
     }
-  })
+  }, streamExpiry(request, viewer))
 }

@@ -1,3 +1,4 @@
+import { commandData, httpError } from '../src/lib/commands/response.ts'
 import {
   CONVERSATION_HEADER,
   DEFAULT_WORKSPACE,
@@ -59,11 +60,7 @@ export function clientFor({ id, selection = null }, conversation) {
         workspaceMismatch: true
       })
     }
-    if (!response.ok) {
-      const data = await response.json().catch(() => null)
-      const failure = data?.error ?? { code: 'http_error', message: 'HTTP ' + response.status }
-      throw Object.assign(Error(failure.message), { status: response.status, failure })
-    }
+    if (!response.ok) throw await httpError(response, 'HTTP ' + response.status)
     return response
   }
   async function execute(name, args = {}, options = {}, signal) {
@@ -73,7 +70,7 @@ export function clientFor({ id, selection = null }, conversation) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, args, ...options })
     })
-    return (await response.json()).data
+    return commandData(response)
   }
 
   return { id, selection, conversation, request, execute }

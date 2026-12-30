@@ -1,12 +1,13 @@
 import { compositionProject } from '../../domains/sequences/submission-routes'
-import { progress } from '../operation'
+import { operationSignal, progress } from '../operation'
 import { m } from '#lib/paraglide/messages.js'
 import { readProject } from '../db'
 import { output, ExportFailure } from '../render'
 import { jpegQuality, qualityScale } from '../../page-format'
 import { vectorImageOptions } from '../domains/delivery/optimize-images'
-import { signExport } from '../domains/history/export-proof'
-import { stage } from './files'
+import { stageDownload, exportPath } from './disk-transfers'
+import { checkExportAccess } from './export-access'
+import { rm, writeFile } from 'node:fs/promises'
 import { OperationError } from './errors'
 import type { FeatureArgs } from '../../commands/features'
 import type { Profile } from '../../tools'
@@ -40,30 +41,30 @@ export async function exportPortfolio(args: FeatureArgs<'export_portfolio'>, pro
     args.scale ?? (imageQuality && !vector ? qualityScale(project, cards, imageQuality) : undefined)
   const quality = imageQuality && !vector ? jpegQuality[imageQuality] : undefined
   const images = imageQuality && vector ? vectorImageOptions[imageQuality] : undefined
+  checkExportAccess(projectId, ids, project)
+  const path = exportPath()
   try {
-    const result = await output(project, cards, format, { sizeLimit, scale, vector, quality, images })
+    const result = await output(project, cards, format, { sizeLimit, scale, vector, quality, images, path })
     progress('preparing_file')
-    const proof = signExport({
-      projectId,
-      revision,
-      format: result.ext,
-      pageIds: ids,
-      compositionId,
-      bytes: result.bytes
-    })
-    return {
-      ...stage(result.bytes, result.mime, profile, 'export', {
+    if (result.bytes)
+      await writeFile(path, result.bytes, { flag: 'wx', mode: 0o600, signal: operationSignal() })
+    const file = await stageDownload(
+      path,
+      result.mime,
+      profile,
+      {
         projectId,
         revision,
+        format: result.ext,
         pageIds: ids,
-        compositionId,
-        proof,
-        format: result.ext
-      }),
-      actualFormat: result.ext,
-      report: result.report
-    }
+        compositionId
+      },
+      result.archiveHash
+    )
+    return { ...file, actualFormat: result.ext, report: result.report }
   } catch (e) {
+    await rm(path, { force: true })
+    if (e instanceof Error && 'code' in e && e.code === 'ENOSPC') throw Error(m.export_storage_full())
     if (e instanceof ExportFailure) throw new OperationError(422, e.message, e.issues)
     throw e
   }

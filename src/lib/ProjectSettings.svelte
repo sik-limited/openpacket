@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { FileText, Scaling } from '@lucide/svelte'
+  import MemorySettings from './domains/knowledge/ui/MemorySettings.svelte'
+  import { BookOpen, FileText, Scaling } from '@lucide/svelte'
   import { untrack } from 'svelte'
   import { m } from '#lib/paraglide/messages.js'
   import ArtboardSettings from './ArtboardSettings.svelte'
@@ -19,7 +20,8 @@
 
   const sections = [
     { id: 'general', label: m.editor_settings_general(), icon: FileText },
-    { id: 'artboard', label: m.size_title(), icon: Scaling }
+    { id: 'artboard', label: m.size_title(), icon: Scaling },
+    { id: 'memory', label: m.memory_title(), icon: BookOpen }
   ] as const
   const panelId = $props.id()
   let section = $state<(typeof sections)[number]['id']>('general')
@@ -83,6 +85,8 @@
           </div>
           {#if nameBase !== project.title}<p role="alert">{m.editor_project_changed()}</p>{/if}
         </form>
+      {:else if section === 'memory'}
+        {#key project.id}<MemorySettings {project} />{/key}
       {:else}
         <ArtboardSettings {project} {pageId} {selectedIds} {close}
           resize={(pageSize, pageIds, revision) => write('set_page_size', { pageSize, pageIds }, revision)} />
@@ -141,7 +145,7 @@
       gap: 12px;
     }
     nav {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       border-inline-end: 0;
       border-block-end: 1px solid #e5e5e9;
       padding: 4px 4px 8px;

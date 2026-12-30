@@ -18,7 +18,9 @@ export function matchesWorkspace(response: Pick<Response, 'headers' | 'ok'>, exp
   return actual === expected || (actual === null && !response.ok)
 }
 
-export function workspaceFromUrl(url: { searchParams: Pick<URLSearchParams, 'get'> }) {
+type UrlQuery = { searchParams: Pick<URLSearchParams, 'get'> }
+
+export function workspaceFromUrl(url: UrlQuery) {
   return url.searchParams.get('workspace') ?? DEFAULT_WORKSPACE
 }
 
@@ -33,4 +35,14 @@ export function workspaceUrl(path: string, workspaceId = documentWorkspace) {
     url.searchParams.delete('workspace')
   } else url.searchParams.set('workspace', workspaceId)
   return url.pathname + url.search + url.hash
+}
+
+// Carry the selected tool catalog through page navigation only. API URLs stay independent of UI mode.
+export function workspacePageUrl(path: string, current: UrlQuery, workspaceId = workspaceFromUrl(current)) {
+  const scoped = workspaceUrl(path, workspaceId)
+  const mode = current.searchParams.get('tools')
+  if (mode !== 'compact' && mode !== 'direct') return scoped
+  const target = new URL(scoped, 'http://localhost')
+  target.searchParams.set('tools', mode)
+  return target.pathname + target.search + target.hash
 }

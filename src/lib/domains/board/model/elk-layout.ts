@@ -87,6 +87,11 @@ function linkedRows(project: LayoutProject, units: Unit[]) {
   return columns
 }
 
+function cardBox(project: LayoutProject, card: Card): Box {
+  const { width, height } = artboardSize(project, card)
+  return { x: card.x, y: card.y, width, height: Math.ceil(height) + 30 }
+}
+
 // A folded stack moves as a single rigid block. A scope boundary or lock fixes the whole block.
 export function layoutScope(project: LayoutProject, scope: Set<string>) {
   const byId = new Map(project.pages.map((card) => [card.id, card]))
@@ -100,10 +105,7 @@ export function layoutScope(project: LayoutProject, scope: Set<string>) {
     if (visited.has(id) || !byId.has(id)) continue
     const members = (stacks.get(id) ?? [id]).map((key) => byId.get(key)!).filter(Boolean)
     for (const card of members) visited.add(card.id)
-    const bounds = members.map((card) => {
-      const { width, height } = artboardSize(project, card)
-      return { x: card.x, y: card.y, width, height: Math.ceil(height) + 30 }
-    })
+    const bounds = members.map((card) => cardBox(project, card))
     if (members.some((card) => card.locked || !scope.has(card.id))) {
       fixed.push(...bounds)
       continue
@@ -135,7 +137,14 @@ export function selectionLayoutScope(project: Project, ids: Set<string>, groupId
   const groups = project.slideGroups.filter((group) => group.order.some((id) => ids.has(id)))
   const group = groups.find((group) => group.id === (groupId ?? project.activeGroupId)) ?? groups[0]
   const order = group?.order ?? project.baseOrder ?? project.order
-  return layoutScope({ ...project, order, slideGroups: [] }, ids)
+  const scope = layoutScope({ ...project, order, slideGroups: [] }, ids)
+  // Slides locked inside the selection stay put, so the others must flow around them one by one.
+  if (project.pages.some((card) => card.locked && ids.has(card.id))) return scope
+  const grouped = new Set(project.slideGroups.flatMap((group) => group.order))
+  const loose = project.pages
+    .filter((card) => !ids.has(card.id) && !grouped.has(card.id))
+    .map((card) => cardBox(project, card))
+  return { ...scope, loose }
 }
 
 export function groupLayoutScope(project: Project, groupId: string) {
@@ -148,15 +157,61 @@ export function groupLayoutScope(project: Project, groupId: string) {
   return selectionLayoutScope(project, ids, groupId)
 }
 
+/** Top-left corner of the group, ignoring slides stranded away from the majority. */
+function groupOrigin(units: Unit[]) {
+  const near = (a: Unit, b: Unit) => {
+    const reach = 2 * Math.max(a.width, b.width)
+    return (
+      a.x - b.x - b.width <= reach &&
+      b.x - a.x - a.width <= reach &&
+      a.y - b.y - b.height <= reach &&
+      b.y - a.y - a.height <= reach
+    )
+  }
+  const remaining = new Set(units)
+  let main = units
+  for (const seed of units) {
+    if (!remaining.delete(seed)) continue
+    const cluster = [seed]
+    for (const unit of cluster)
+      for (const other of remaining)
+        if (near(unit, other)) {
+          remaining.delete(other)
+          cluster.push(other)
+        }
+    if (cluster.length * 2 > units.length) {
+      main = cluster
+      break
+    }
+  }
+  return { left: Math.min(...main.map((c) => c.x)), top: Math.min(...main.map((c) => c.y)) }
+}
+
+/** Moves a finished group as one block to the nearest free space below or to the right. */
+function clearGroup(boxes: Box[], fixed: Box[], gap: number) {
+  const x = Math.min(...boxes.map((b) => b.x)),
+    y = Math.min(...boxes.map((b) => b.y))
+  const block = {
+    x,
+    y,
+    width: Math.max(...boxes.map((b) => b.x + b.width)) - x,
+    height: Math.max(...boxes.map((b) => b.y + b.height)) - y
+  }
+  const right = { ...block },
+    down = { ...block }
+  // Leave room for the frame and header of the neighbouring group.
+  const margin = Math.max(192, gap * 3)
+  clearObstacles(right, fixed, margin, false)
+  clearObstacles(down, fixed, margin, true)
+  return down.y - y <= right.x - x ? { dx: 0, dy: down.y - y } : { dx: right.x - x, dy: 0 }
+}
+
+const collides = (a: Box, b: Box) =>
+  a.x < b.x + b.width + 8 && a.x + a.width + 8 > b.x && a.y < b.y + b.height + 8 && a.y + a.height + 8 > b.y
+
 function clearObstacles(box: Box, placed: Box[], gap: number, vertical: boolean) {
   for (;;) {
-    const obstacle = placed.find(
-      (b) =>
-        box.x < b.x + b.width + 8 &&
-        box.x + box.width + 8 > b.x &&
-        box.y < b.y + b.height + 8 &&
-        box.y + box.height + 8 > b.y
-    )
+    const obstacle = placed.find((b) => collides(box, b))
     if (!obstacle) return
     if (vertical) box.y = Math.ceil(obstacle.y + obstacle.height + gap)
     else box.x = Math.ceil(obstacle.x + obstacle.width + gap)
@@ -224,7 +279,7 @@ function layoutGroupRows({ units, fixed, peerGroups, linked }: ReturnType<typeof
 
 export async function elkLayout(
   engine: Pick<ELK, 'layout'>,
-  scope: ReturnType<typeof layoutScope>,
+  scope: ReturnType<typeof layoutScope> & { loose?: Box[] },
   { mode, gap, wrapEvery = 0 }: FlowOptions
 ): Promise<Placement[]> {
   if (!Number.isFinite(gap) || gap < 8) throw Error(m.app_spacing_invalid())
@@ -267,42 +322,56 @@ export async function elkLayout(
   )
     throw Error(m.app_layout_coordinates())
   // Normalise the ELK origin to the affected area, including negative board coordinates.
-  const left = Math.min(...units.map((c) => c.x))
-  const top = Math.min(...units.map((c) => c.y))
+  const loose = free ? undefined : scope.loose
+  const { left, top } = loose
+    ? groupOrigin(units)
+    : { left: Math.min(...units.map((c) => c.x)), top: Math.min(...units.map((c) => c.y)) }
   const offsetX = left - Math.min(...[...nodes.values()].map((n) => n.x!))
   const offsetY = top - Math.min(...[...nodes.values()].map((n) => n.y!))
-  const placed = [...fixed]
-  const changes: Placement[] = []
-  // Fold the single ELK chain at exact unit boundaries. A folded stack occupies one slot.
-  let lineStart = 0,
-    lineOffset = 0,
-    lineSize = 0,
-    nextSlot = 0
-  for (const [index, unit] of units.entries()) {
-    const node = nodes.get(unit.id)!
-    let x = Math.round(node.x! + offsetX),
-      y = Math.round(node.y! + offsetY)
-    if (!free && !branched) {
-      const along = vertical ? node.y! : node.x!
-      if (index === 0 || (wrapEvery > 0 && index % wrapEvery === 0)) {
-        if (index > 0) lineOffset += lineSize + gap
-        lineStart = along
-        lineSize = 0
-        nextSlot = 0
+  function place(obstacles: Box[]) {
+    const placed = [...obstacles]
+    // Fold the single ELK chain at exact unit boundaries. A folded stack occupies one slot.
+    let lineStart = 0,
+      lineOffset = 0,
+      lineSize = 0,
+      nextSlot = 0
+    return units.map((unit, index) => {
+      const node = nodes.get(unit.id)!
+      let x = Math.round(node.x! + offsetX),
+        y = Math.round(node.y! + offsetY)
+      if (!free && !branched) {
+        const along = vertical ? node.y! : node.x!
+        if (index === 0 || (wrapEvery > 0 && index % wrapEvery === 0)) {
+          if (index > 0) lineOffset += lineSize + gap
+          lineStart = along
+          lineSize = 0
+          nextSlot = 0
+        }
+        const slot = Math.max(nextSlot, Math.round(along - lineStart))
+        x = left + (vertical ? lineOffset : slot)
+        y = top + (vertical ? slot : lineOffset)
+        lineSize = Math.max(lineSize, vertical ? unit.width : unit.height)
       }
-      const slot = Math.max(nextSlot, Math.round(along - lineStart))
-      x = left + (vertical ? lineOffset : slot)
-      y = top + (vertical ? slot : lineOffset)
-      lineSize = Math.max(lineSize, vertical ? unit.width : unit.height)
-    }
-    // Fixed and out-of-scope cards stay exactly where they are. Reserve their space even if filtered out.
-    const box = { x, y, width: unit.width, height: unit.height }
-    clearObstacles(box, placed, gap, vertical)
-    placed.push(box)
-    // A lock may push a card forward. Keep later cards in the same line after it.
-    if (!free && !branched)
-      nextSlot = (vertical ? box.y - top + unit.height : box.x - left + unit.width) + gap
-    addMoves(changes, unit, box.x, box.y)
+      // Fixed and out-of-scope cards stay exactly where they are. Reserve their space even if filtered out.
+      const box = { x, y, width: unit.width, height: unit.height }
+      clearObstacles(box, placed, gap, vertical)
+      placed.push(box)
+      // A lock may push a card forward. Keep later cards in the same line after it.
+      if (!free && !branched)
+        nextSlot = (vertical ? box.y - top + unit.height : box.x - left + unit.width) + gap
+      return box
+    })
   }
+  // A group steps over loose slides where it stands. If it would run into another group,
+  // it keeps its shape and moves as a whole instead of scattering card by card.
+  let boxes = place(loose ?? fixed)
+  let shift = { dx: 0, dy: 0 }
+  if (loose && boxes.some((box) => fixed.some((other) => collides(box, other)))) {
+    boxes = place([])
+    shift = clearGroup(boxes, fixed, gap)
+  }
+  const changes: Placement[] = []
+  for (const [i, unit] of units.entries())
+    addMoves(changes, unit, boxes[i].x + shift.dx, boxes[i].y + shift.dy)
   return changes
 }

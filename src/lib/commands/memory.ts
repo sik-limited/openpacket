@@ -1,3 +1,4 @@
+import { memoryChange } from './authoring-memory.ts'
 import { z } from 'zod'
 import { defineCommand as tool } from './definition.ts'
 const id = z.string().min(1).max(100),
@@ -6,6 +7,12 @@ const id = z.string().min(1).max(100),
   job = z.string().trim().min(1).max(30000)
 const scope = z.enum(['public', 'editor']).optional()
 export const memoryTools = {
+  get_authoring_memory: tool('Inspect project feedback, learning status and inferred editing preferences.', read),
+  update_authoring_memory: tool(
+    'Editor UI only. Agents cannot change memory. Use get_authoring_memory to inspect preferences.',
+    { ...read, expectedRevision: z.int().positive(), expectedMemoryVersion: z.int().nonnegative(), change: memoryChange },
+    true
+  ),
   search_memory: tool(
     'Search current or historical slides and citations. Set experience=design_and_development for personally performed work with roleEvidence, or any for ordinary search. Public by default.',
     {

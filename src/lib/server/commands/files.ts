@@ -6,24 +6,15 @@ import { randomUUID, createHash } from 'node:crypto'
 import { discardTransfer, readDiskChunk } from './disk-transfers.ts'
 import type { Profile } from '../../tools'
 
-type ExportInfo = {
-  compositionId?: string
-  projectId: string
-  revision: number
-  pageIds: string[]
-  proof: string
-  format: string
-}
 type Transfer = {
   bytes: Uint8Array
   mime: string
   expires: number
   profile: Profile
-  kind: 'upload' | 'download' | 'export' | 'partial'
+  kind: 'upload' | 'download' | 'partial'
   hash?: string
   expectedHash?: string
   offset?: number
-  proof?: ExportInfo
 }
 const files = workspaceLocal(() => new Map<string, Transfer>())
 const lifetime = 600_000
@@ -40,16 +31,10 @@ function reserve(size: number) {
   return { fileId, expires: Date.now() + lifetime }
 }
 
-export function stage(
-  bytes: Uint8Array,
-  mime: string,
-  profile: Profile,
-  kind: Transfer['kind'],
-  proof?: ExportInfo
-) {
+export function stage(bytes: Uint8Array, mime: string, profile: Profile, kind: Transfer['kind']) {
   const { fileId, expires } = reserve(bytes.byteLength)
   const hash = createHash('sha256').update(bytes).digest('hex')
-  files().set(fileId, { bytes, mime, profile, kind, expires, proof, hash })
+  files().set(fileId, { bytes, mime, profile, kind, expires, hash })
   return {
     fileId,
     expires,

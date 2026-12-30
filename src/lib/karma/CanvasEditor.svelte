@@ -409,10 +409,8 @@
         stopEditing()
         choose(null)
       } else session.exit()
-    } else if (editing) {
-      if (key !== 'enter' || event.shiftKey) return
-      doc.execCommand('insertLineBreak')
-    } else if (meta && (key === 'z' || key === 'y'))
+    } else if (editing) return
+    else if (meta && (key === 'z' || key === 'y'))
       session.step(event.shiftKey || key === 'y' ? 'redo' : 'undo')
     else if (!selected) {
       if (meta || event.altKey || event.shiftKey) return
@@ -493,13 +491,32 @@
       events
     )
     doc.addEventListener('compositionend', commitText, events)
+    // Every Enter breaks the line inside the same element. Handled here rather than on keydown
+    // because the Enter that ends an IME composition is still reported as composing there.
+    doc.addEventListener(
+      'beforeinput',
+      (event) => {
+        if (!editing || event.inputType !== 'insertParagraph') return
+        event.preventDefault()
+        doc.execCommand('insertLineBreak')
+      },
+      events
+    )
     doc.addEventListener(
       'paste',
       (event) => {
         if (!editing) return
         event.preventDefault()
-        const text = event.clipboardData?.getData('text/plain')
-        if (text) doc.execCommand('insertText', false, text)
+        const text = event.clipboardData?.getData('text/plain').replace(/\r\n?/g, '\n')
+        if (!text) return
+        // Chrome's insertText wraps each further line in a <div>, which a <p> cannot contain.
+        if (!text.includes('\n')) doc.execCommand('insertText', false, text)
+        else
+          doc.execCommand(
+            'insertHTML',
+            false,
+            text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br>')
+          )
       },
       events
     )

@@ -6,24 +6,31 @@ import {
   SOURCE_HEADER,
   WORKSPACE_HEADER,
   workspacePattern,
+  workspacePageUrl,
   workspaceUrl,
   type Workspace
 } from './workspace-url.ts'
 import type { ScheduledProject, Summary } from './types.ts'
 import { m } from '#lib/paraglide/messages.js'
 import type { Card, Project } from './types'
-import { registerWebMcpTools, WebMcpToolError, type WebMcpTool } from './karma/register'
-import type { Name } from './tools'
+import { registerWebMcpTools } from './karma/register'
+import { commandData, CommandError, httpError } from './commands/response.ts'
+import type { Mode, Name } from './tools'
 import type { EditorState } from './commands/runtime'
 
-const tabKey = documentWorkspace === DEFAULT_WORKSPACE ? 'openpacket.tab' : 'openpacket.tab.' + documentWorkspace
+const tabKey =
+  documentWorkspace === DEFAULT_WORKSPACE ? 'openpacket.tab' : 'openpacket.tab.' + documentWorkspace
 const tabId = typeof window === 'undefined' ? '' : crypto.randomUUID()
 const tabNamePattern = /^openpacket-tab:[a-f0-9-]{36}$/
 const sessionPattern = /^[a-f0-9]{64}$/
 let sequence = 0
 let pairing: Promise<void> | undefined
 
-function tabSession(value: unknown): value is { session: string; expires: number } {
+type TabAccess = { session: string; expires: number }
+const tabEvents = new EventTarget()
+let expired = false
+
+function tabSession(value: unknown): value is TabAccess {
   return (
     value !== null &&
     typeof value === 'object' &&
@@ -32,8 +39,7 @@ function tabSession(value: unknown): value is { session: string; expires: number
     sessionPattern.test(value.session) &&
     'expires' in value &&
     typeof value.expires === 'number' &&
-    Number.isFinite(value.expires) &&
-    value.expires > Date.now()
+    Number.isSafeInteger(value.expires)
   )
 }
 
@@ -51,75 +57,105 @@ function guardWebConversation() {
     bound = sessionStorage.getItem(key)
     if (bound === null) sessionStorage.setItem(key, documentWorkspace)
   } catch {
-    throw new WebMcpToolError('conversation_unavailable', 'Tab storage is required to isolate WebMCP conversations.')
+    throw new CommandError({
+      code: 'conversation_unavailable',
+      message: 'Tab storage is required to isolate WebMCP conversations.'
+    })
   }
   if (bound !== null && bound !== documentWorkspace) {
-    throw new WebMcpToolError(
-      conversationMismatch.code,
-      'This tab has already used WebMCP in another workspace. Open the selected workspace in a separate tab and use its own chat.'
-    )
+    throw new CommandError({
+      code: conversationMismatch.code,
+      message:
+        'This tab has already used WebMCP in another workspace. Open the selected workspace in a separate tab and use its own chat.'
+    })
   }
 }
 
-function credentials() {
-  const headers = new Headers()
+function tabAccess(): TabAccess | null {
   try {
-    const access: unknown = JSON.parse(sessionStorage.getItem(tabKey) ?? 'null')
+    const raw = sessionStorage.getItem(tabKey)
+    if (!raw) return null
+    const access: unknown = JSON.parse(raw)
     // An opener can copy sessionStorage into a new window. Its window name is separate.
     if (
       tabSession(access) &&
       'tab' in access &&
       tabNamePattern.test(window.name) &&
       access.tab === window.name
-    )
-      headers.set('Authorization', 'Tab ' + access.session)
-    else sessionStorage.removeItem(tabKey)
+    ) {
+      if (access.expires > Date.now()) return access
+      expired = true
+    }
+    sessionStorage.removeItem(tabKey)
   } catch {
     // Storage can be disabled by the browser.
   }
-  return headers
+  return null
 }
 
-async function request(path: string, init: RequestInit = {}) {
-  const headers = credentials()
-  new Headers(init.headers).forEach((value, key) => headers.set(key, value))
+function expireSession(session: string) {
+  // A delayed rejection for a previous credential must not clear a newer pairing.
+  if (tabAccess()?.session !== session) return
+  expired = true
+  sessionStorage.removeItem(tabKey)
+  tabEvents.dispatchEvent(new Event('change'))
+}
+
+async function request(path: string, init: RequestInit = {}, expectedSession?: string | null) {
+  const access = tabAccess()
+  if (expectedSession !== undefined && expectedSession !== (access?.session ?? null)) {
+    tabEvents.dispatchEvent(new Event('change'))
+    throw new CommandError({
+      code: 'tab_session_expired',
+      message: 'Tab session changed. Check the refreshed tool list and pair again if necessary.'
+    })
+  }
+  const headers = new Headers(init.headers)
+  if (access) headers.set('Authorization', 'Tab ' + access.session)
   headers.set(WORKSPACE_HEADER, documentWorkspace)
   const res = await fetch(workspaceUrl('/api/' + path), { ...init, headers, redirect: 'error' })
-  if (!matchesWorkspace(res, documentWorkspace))
-    throw Object.assign(new Error(m.app_request_failed()), { code: 'workspace_mismatch' })
-  if (res.ok) return res
-  const error = (await res.json().catch(() => null))?.error
-  throw Object.assign(new Error(error?.message ?? m.app_request_failed()), {
-    status: res.status,
-    code: error?.code ?? 'http_error',
-    details: error?.details
-  })
+  if (!matchesWorkspace(res, documentWorkspace)) {
+    await res.body?.cancel().catch(() => {})
+    throw new CommandError({ code: 'workspace_mismatch', message: m.app_request_failed() })
+  }
+  if (!res.ok) {
+    const error = await httpError(res, m.app_request_failed())
+    if (access && error.status === 403 && error.code === 'tab_session_expired') expireSession(access.session)
+    throw error
+  }
+  return res
 }
 
-export function api<T>(name: Name, args: Record<string, unknown> = {}, editor = false, signal?: AbortSignal) {
-  return invoke<T>(name, args, editor, signal, 'same-origin')
+export function api<T>(
+  name: Name,
+  args: Record<string, unknown> = {},
+  previews = false,
+  signal?: AbortSignal
+) {
+  return invoke<T>(name, args, { source: 'editor', previews, signal })
 }
 
-async function invoke<T>(
-  name: string,
-  args: Record<string, unknown>,
-  editor: boolean,
-  signal: AbortSignal | undefined,
-  credentials: RequestCredentials
-): Promise<T> {
-  const source = credentials === 'omit' ? 'webmcp' : 'editor'
-  const res = await request('execute', {
-    method: 'POST',
-    signal,
-    credentials,
-    headers: {
-      'Content-Type': 'application/json',
-      [SOURCE_HEADER]: source,
-      ...(editor ? { 'X-Editor-Previews': '1' } : {})
+type Caller =
+  | { source: 'editor'; previews: boolean; signal?: AbortSignal }
+  | { source: 'webmcp'; session: string | null; signal: AbortSignal }
+
+async function invoke<T>(name: string, args: Record<string, unknown>, caller: Caller): Promise<T> {
+  const res = await request(
+    'execute',
+    {
+      method: 'POST',
+      signal: caller.signal,
+      credentials: caller.source === 'webmcp' ? 'omit' : 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        [SOURCE_HEADER]: caller.source,
+        ...(caller.source === 'editor' && caller.previews ? { 'X-Editor-Previews': '1' } : {})
+      },
+      body: JSON.stringify({ name, args })
     },
-    body: JSON.stringify({ name, args })
-  })
-  return (await res.json()).data
+    caller.source === 'webmcp' ? caller.session : undefined
+  )
+  return commandData<T>(res)
 }
 
 export function projectApi(name: Name, args: Record<string, unknown>) {
@@ -169,7 +205,11 @@ export async function restoreProjectDeletion(id: string, revision: number): Prom
   return response.json()
 }
 
-export async function getWorkspaceCatalog(): Promise<{ currentId: string; selectedId: string; workspaces: Workspace[] }> {
+export async function getWorkspaceCatalog(): Promise<{
+  currentId: string
+  selectedId: string
+  workspaces: Workspace[]
+}> {
   return (await request('workspace?catalog=1')).json()
 }
 
@@ -177,8 +217,13 @@ export async function withWorkspaceSession<T>(operation: () => Promise<T>): Prom
   try {
     return await operation()
   } catch (error) {
-    if (!error || typeof error !== 'object' || !('status' in error) || error.status !== 403 ||
-      credentials().has('Authorization')) throw error
+    if (
+      !(error instanceof CommandError) ||
+      error.status !== 403 ||
+      error.code === 'tab_session_expired' ||
+      tabAccess()
+    )
+      throw error
     // A local page can restore its browser cookie after a development server restart.
     const session = await fetch(workspaceUrl('/', documentWorkspace), {
       method: 'HEAD',
@@ -194,11 +239,9 @@ export async function withWorkspaceSession<T>(operation: () => Promise<T>): Prom
 
 export async function switchWorkspace(id: string) {
   if (!workspacePattern.test(id)) throw Error(m.app_request_failed())
-  const target = new URL(workspaceUrl('/', id), location.origin)
-  const mode = new URL(location.href).searchParams.get('tools')
-  if (mode === 'compact' || mode === 'direct') target.searchParams.set('tools', mode)
+  const target = new URL(workspacePageUrl('/', new URL(location.href), id), location.origin)
   const navigate = id !== documentWorkspace
-  if (navigate && credentials().has('Authorization')) {
+  if (navigate && tabAccess()) {
     const response = await request('pair', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -221,9 +264,8 @@ async function pairTab(ticket: string) {
     body: JSON.stringify({ ticket })
   })
   const access: unknown = await res.json()
-  if (!tabSession(access)) throw Error(m.app_request_failed())
+  if (!tabSession(access) || access.expires <= Date.now()) throw Error(m.app_request_failed())
   sessionStorage.setItem(tabKey, JSON.stringify({ ...access, tab: tabIdentity() }))
-  history.replaceState(history.state, '', location.pathname + location.search)
   location.reload()
 }
 
@@ -238,36 +280,69 @@ function editorTabArgs(name: string, args: Record<string, unknown>) {
   return { ...args, args: { ...inner, tabId } }
 }
 
-export async function registerTools(signal: AbortSignal, mode: 'compact' | 'direct') {
-  const ticket = location.hash.match(/^#openpacket-pair=([a-f0-9]{64})$/)?.[1]
-  if (ticket) {
-    pairing ??= pairTab(ticket).finally(() => (pairing = undefined))
+export async function registerTools(signal: AbortSignal, mode: Mode) {
+  // Following a fresh pairing link on the same gallery URL only changes its fragment.
+  // Consume the one-use fragment even if the ticket has already expired.
+  function pairFromHash() {
+    const ticket = location.hash.match(/^#openpacket-pair=([a-f0-9]{64})$/)?.[1]
+    if (!ticket || pairing) return pairing
+    history.replaceState(history.state, '', location.pathname + location.search)
+    pairing = pairTab(ticket).finally(() => (pairing = undefined))
     return pairing
   }
-  if (!('modelContext' in document)) return
-  const res = await request('commands?mode=' + mode, { signal, credentials: 'omit' })
-  const { tools }: { tools: Omit<WebMcpTool, 'execute'>[] } = await res.json()
-  if (signal.aborted) return
-  const off = registerWebMcpTools(
-    tools.map((tool) => ({
-      ...tool,
-      async execute(args, context) {
-        try {
-          const call = context.signal ? AbortSignal.any([signal, context.signal]) : signal
-          call.throwIfAborted()
-          guardWebConversation()
-          return await invoke(tool.name, editorTabArgs(tool.name, args), false, call, 'omit')
-        } catch (error) {
-          if (error instanceof Error && 'code' in error)
-            throw new WebMcpToolError(String(error.code), error.message, {
-              details: 'details' in error ? error.details : undefined
-            })
-          throw error
-        }
-      }
-    }))
+  window.addEventListener(
+    'hashchange',
+    () => {
+      void pairFromHash()?.catch(() => console.warn('OpenPacket pairing failed. Open a new pairing link.'))
+    },
+    { signal }
   )
-  signal.addEventListener('abort', off, { once: true })
+  const pending = pairFromHash()
+  if (pending) {
+    try {
+      return await pending
+    } catch {
+      console.warn('OpenPacket pairing failed. Open a new pairing link.')
+    }
+  }
+
+  const refresh = async () => {
+    if (signal.aborted) return
+    const access = tabAccess()
+    const session = access?.session ?? null
+    await registerWebMcpTools(
+      signal,
+      async (catalog) => {
+        // Timers are throttled in background tabs. Recheck on resume and at dispatch too.
+        const reconcile = () => {
+          if ((tabAccess()?.session ?? null) !== session) reload()
+        }
+        if (access) {
+          const timer = setTimeout(reconcile, Math.max(0, access.expires - Date.now()))
+          catalog.addEventListener('abort', () => clearTimeout(timer), { once: true })
+        }
+        tabEvents.addEventListener('change', reconcile, { signal: catalog })
+        window.addEventListener('pageshow', reconcile, { signal: catalog })
+        document.addEventListener('visibilitychange', reconcile, { signal: catalog })
+        const response = await request(
+          'commands?mode=' + mode,
+          {
+            signal: AbortSignal.any([catalog, AbortSignal.timeout(15000)]),
+            credentials: 'omit'
+          },
+          session
+        )
+        return response.json()
+      },
+      (name, args, call) => {
+        guardWebConversation()
+        return invoke(name, editorTabArgs(name, args), { source: 'webmcp', signal: call, session })
+      },
+      { mode, session: access ? 'paired' : expired ? 'expired' : 'unpaired', refresh }
+    )
+  }
+  const reload = () => void refresh().catch(() => console.warn('WebMCP catalog refresh failed'))
+  return refresh()
 }
 
 export function shareEditor(projectId: string, state: EditorState | null) {

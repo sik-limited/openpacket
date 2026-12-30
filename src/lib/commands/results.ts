@@ -13,6 +13,10 @@ const revision = z.int().positive()
 const record = z.looseObject({})
 const records = z.array(record)
 const page = z.looseObject({ id, version: revision, pageSize: pageSizeSchema.optional() })
+const memoryView = z.object({
+  version: count, enabled: z.boolean(), observedPages: count, feedback: records, learned: records
+})
+const authoringMemory = memoryView.extend({ relatedSlides: records }).optional()
 const resolvedPage = page.extend({ pageSize: pageSizeSchema })
 const project = z.looseObject({
   id,
@@ -84,6 +88,7 @@ const upload = z.looseObject({ fileId: id, offset: count, size: count, expires: 
 const job = z.looseObject({
   jobId: id,
   projectId: id,
+  startedAtRevision: revision,
   revision,
   name: text,
   status: z.enum(['queued', 'running', 'completed', 'cancelled', 'failed']),
@@ -99,7 +104,10 @@ const specific = {
   create_workspace: workspace,
   rename_workspace: workspace,
   list_workspaces: z.strictObject({ currentId: id, workspaces: z.array(workspace) }),
+  get_authoring_memory: memoryView,
+  update_authoring_memory: memoryView,
   get_editor_context: z.looseObject({
+    authoringMemory,
     workspace,
     projectId: id.optional(),
     pageId: id.optional(),
@@ -250,7 +258,7 @@ const specific = {
     positions: z.array(z.object({ pageId: id, x: z.number(), y: z.number() }))
   }),
   get_project: project,
-  get_page: resolvedPage,
+  get_page: resolvedPage.extend({ authoringMemory }),
   list_projects: z.array(z.looseObject({ id, type: documentType, title: z.string(), revision })),
   list_authoring_skills: records,
   history: records,

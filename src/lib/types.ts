@@ -127,7 +127,10 @@ export interface Summary {
   revision: number
 }
 export type ScheduledProject = Pick<Summary, 'id' | 'title' | 'type' | 'revision'> & { deleteAt: number }
+export type EditSource = 'editor' | 'webmcp' | 'mcp' | 'cli' | 'api'
 export interface History {
+  source: EditSource | 'unknown'
+  command?: string
   revision: number
   at: number
   kind: 'draft' | 'save'

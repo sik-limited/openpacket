@@ -1,3 +1,4 @@
+import { recall } from '../domains/memory/recall'
 import { pageSizeOf } from '../../page-format'
 import { sequenceState } from '../../domains/sequences/group-order'
 import { buildPageOutline } from '../../karma/page-document'
@@ -14,7 +15,7 @@ import { inspectDependencies } from '../../domains/sequences/dependencies'
 import type { EditorQuery } from '../../commands/editor'
 import { card, history, list, source, validOrder } from '../db'
 
-export function queryEditor(cmd: EditorQuery) {
+export function queryEditor(cmd: EditorQuery, fields?: string[], agent = false) {
   if (cmd.name === 'list_projects') return list()
   const snapshot = readRevision(
     cmd.args.projectId,
@@ -55,17 +56,23 @@ export function queryEditor(cmd: EditorQuery) {
       }
     }
     case 'get_page': {
-      const c = card(p, cmd.args.pageId),
-        s = source(c.version)
+      const c = card(p, cmd.args.pageId)
+      // Metadata lives on the card. Skip loading potentially multi-megabyte source for metadata reads.
+      const wants = (key: string) => !fields || fields.some((path) => path === key || path.startsWith(key + '.'))
+      const content = cmd.args.outline
+        ? wants('outline') && { outline: buildPageOutline(source(c.version), { offset: cmd.args.offset }) }
+        : ['html', 'css', 'js', 'notes', 'title'].some(wants) && source(c.version)
       const result = {
         revision: p.revision,
         currentRevision: snapshot.newerRevision,
         ...c,
         pageSize: pageSizeOf(p, c),
-        ...(cmd.args.outline ? { outline: buildPageOutline(s, { offset: cmd.args.offset }) } : s)
+        ...content,
+        authoringMemory: agent && cmd.args.atRevision === undefined && wants('authoringMemory')
+          ? recall(p, c.id) : undefined
       }
       snapshot.assertCurrent()
-      if (cmd.args.atRevision === undefined) return result
+      if (cmd.args.atRevision === undefined || !wants('authoringSkill')) return result
       const selection = selectedSkill(p, c.id)
       return {
         ...result,

@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { Slide, Project, ProjectType, Card, Summary, History, PageSize } from '../types'
+import { initializeAuthoringMemory } from './domains/memory/learning'
 import { initializeMemory } from './domains/memory/vectors'
 import { createPageSource, validatePageDocument } from '../karma/page-document'
 import { indexPage } from './wiki'
@@ -30,6 +31,9 @@ function open() {
   CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, revision INTEGER NOT NULL, updated INTEGER NOT NULL, data TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS versions(version INTEGER PRIMARY KEY, source TEXT NOT NULL, wiki TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS history(project TEXT NOT NULL,revision INTEGER NOT NULL,at INTEGER NOT NULL,kind TEXT NOT NULL,label TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(project, revision));
+  CREATE TABLE IF NOT EXISTS history_origins(
+    project TEXT NOT NULL, revision INTEGER NOT NULL, source TEXT NOT NULL, command TEXT NOT NULL,
+    PRIMARY KEY(project, revision)) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS history_steps ON history(project,revision,kind);
   CREATE TABLE IF NOT EXISTS project_deletions(id TEXT PRIMARY KEY, delete_at INTEGER NOT NULL, data TEXT NOT NULL);
   CREATE INDEX IF NOT EXISTS project_deletions_deadline ON project_deletions(delete_at);
@@ -38,6 +42,7 @@ function open() {
   initializeAssets(db)
   initializeSubmissions(db)
   initializeMemory(db)
+  initializeAuthoringMemory(db)
   initializeReceipts(db)
   return db
 }
@@ -199,9 +204,11 @@ export function purgeProject(sql: DatabaseSync, project: Project) {
   const hashes = sql.prepare('SELECT hash FROM project_assets WHERE project=?').all(id).map((row) => String(row.hash))
   sql.prepare('DELETE FROM projects WHERE id=?').run(id)
   sql.prepare('DELETE FROM project_deletions WHERE id=?').run(id)
+  sql.prepare('DELETE FROM history_origins WHERE project=?').run(id)
   sql.prepare('DELETE FROM history WHERE project=?').run(id)
   sql.prepare('DELETE FROM project_assets WHERE project=?').run(id)
   sql.prepare('DELETE FROM submissions WHERE project_id=?').run(id)
+  sql.prepare('DELETE FROM authoring_memory WHERE project=?').run(id)
   sql.prepare('DELETE FROM memory_vectors WHERE project=?').run(id)
   sql.prepare('DELETE FROM command_receipts WHERE project=?').run(id)
   const hasTable = sql.prepare("SELECT 1 FROM sqlite_schema WHERE name=? AND type='table'")
@@ -258,7 +265,9 @@ export function history(p: Project, pageId?: string, before = p.revision + 1): H
   let previousOverride = false
   for (const row of db()
     .prepare(
-      'SELECT revision,at,kind,label,data FROM history WHERE project=? AND revision<? ORDER BY revision DESC'
+      `SELECT h.revision,h.at,h.kind,h.label,h.data,o.source,o.command
+       FROM history h LEFT JOIN history_origins o USING (project,revision)
+       WHERE h.project=? AND h.revision<? ORDER BY h.revision DESC`
     )
     .iterate(p.id, before)) {
     const { revision, at, label } = row
@@ -278,11 +287,16 @@ export function history(p: Project, pageId?: string, before = p.revision + 1): H
       sameSize(size, previousSize) &&
       !!page.pageSize === previousOverride
     )
-      continue
-    out.push({ revision, at, kind, label, version: page?.version } as History)
+      // Newer checkpoints for other slides share this version. Keep the revision that introduced it.
+      out.pop()
+    else if (out.length >= 100) break
+    out.push({
+      revision, at, kind, label, version: page?.version,
+      source: row.source ?? 'unknown', command: row.command ?? undefined
+    } as History)
     previousSize = size
     previousOverride = !!page?.pageSize
-    if (out.length >= 100) break
+    if (!pageId && out.length >= 100) break
   }
   return out
 }

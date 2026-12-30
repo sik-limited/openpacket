@@ -2,13 +2,14 @@
   import { m } from '#lib/paraglide/messages.js'
   import { getLocale } from '#lib/paraglide/runtime.js'
   import { onMount, untrack, tick } from 'svelte'
+  import { page } from '$app/state'
   import { goto } from '$app/navigation'
   import { Plus, Search, Ellipsis, ChevronDown, X, Pencil, Trash2, Copy } from '@lucide/svelte'
   import Dialog from '#lib/Dialog.svelte'
   import FileImportDialog from '#lib/FileImportDialog.svelte'
   import PageSizePicker from '#lib/PageSizePicker.svelte'
   import { defaultPageSize } from '#lib/page-format.ts'
-  import { workspaceUrl } from '#lib/workspace-url.ts'
+  import { workspacePageUrl } from '#lib/workspace-url.ts'
   import {
     api, projectApi, connect, listProjectDeletions, removeSample, restoreProjectDeletion,
     scheduleProjectDeletion, thumb, uploadFile, withWorkspaceSession
@@ -120,7 +121,7 @@
     if (result.missingExternalReferences?.length) {
       restoredBackup = { projectId: result.projectId, missing: result.missingExternalReferences }
       items = await api('list_projects')
-    } else await goto(workspaceUrl('/p/' + result.projectId, data.workspace.id))
+    } else await goto(workspacePageUrl('/p/' + result.projectId, page.url))
   }
   let results = $derived(
     items
@@ -191,7 +192,7 @@
         modal = false
       } else {
         const p = await projectApi('create_project', { title, type, pageSize })
-        await goto(workspaceUrl('/p/' + p.id, data.workspace.id))
+        await goto(workspacePageUrl('/p/' + p.id, page.url))
       }
     } catch (e) {
       error = (e as Error).message
@@ -221,7 +222,7 @@
 <svelte:head><title>{m.gallery_brand()}</title></svelte:head>
 <div class="gallery gallery-frame">
   <header class="row">
-    <a class="brand" href={workspaceUrl('/', data.workspace.id)} translate="no">
+    <a class="brand" href={workspacePageUrl('/', page.url)} translate="no">
       <img src="/openpacket-wordmark-compact.svg" alt="OpenPacket" width="1244" height="375" />
     </a>
     <div class="row header-actions">
@@ -240,7 +241,7 @@
         <Ellipsis size={19} />
       </button>
       <div bind:this={more} id="gallery-tools" popover="auto">
-        <a class="btn" href={workspaceUrl('/skills', data.workspace.id)}>{m.gallery_skills()}</a>
+        <a class="btn" href={workspacePageUrl('/skills', page.url)}>{m.gallery_skills()}</a>
         <button
           aria-haspopup="dialog"
           onclick={() => {
@@ -259,7 +260,7 @@
         <ul>
           {#each restoredBackup.missing as item}<li>{item.path}</li>{/each}
         </ul>
-        <a href={workspaceUrl('/p/' + restoredBackup.projectId, data.workspace.id)}>{m.gallery_open_restored()}</a>
+        <a href={workspacePageUrl('/p/' + restoredBackup.projectId, page.url)}>{m.gallery_open_restored()}</a>
       </div>{/if}
     <div class="row tools">
       <h1>
@@ -358,7 +359,7 @@
       <div class="cards">
         {#each results as item (item.id)}
           <article class:removable={data.canManageProjects}>
-            <a id={'project-' + item.id} href={workspaceUrl('/p/' + item.id, data.workspace.id)}>
+            <a id={'project-' + item.id} href={workspacePageUrl('/p/' + item.id, page.url)}>
               <div class="art">
                 <img
                   src={thumb(item.cover, { projectId: item.id, revision: item.revision, workspaceId: data.workspace.id })}

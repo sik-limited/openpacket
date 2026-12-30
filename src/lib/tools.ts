@@ -14,7 +14,7 @@ const name = z.string().min(1).max(128)
 const args = z.record(z.string(), z.unknown()).optional()
 export const requestId = z.string().trim().min(1).max(100)
 const fields = z
-  .array(z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]*$/))
+  .array(z.string().max(256).regex(/^[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*){0,3}$/))
   .min(1)
   .max(64)
 export const options = z.strictObject({
@@ -40,12 +40,12 @@ export const discovery = {
     mutate: false
   },
   read_portfolio: {
-    description: 'Run one read-only operation after describe_command. Never changes portfolio content.',
+    description: 'Before drafting a slide use get_editor_context with brief and read authoringMemory. Run one read-only operation after describe_command. Use fields to limit output, e.g. ["revision","pages.id","pages.title"].',
     schema: z.strictObject({ name, args, fields: fields.optional() }),
     mutate: false
   },
   change_portfolio: {
-    description: 'Run one change by exact command name and validated args. Check revision before editing.',
+    description: 'Use authoringMemory before add_page or patch_page. Only direct editor changes train preferences. Run one change by exact command name and validated args. Check revision before editing. For project edits use fields ["id","revision"] for a short receipt.',
     schema: invocation,
     mutate: true
   }
@@ -73,6 +73,7 @@ export function effect(key: Name) {
     dryRun: edit,
     requestId: edit || key === 'save_submission',
     destructive: [
+      'update_authoring_memory',
       'delete_page',
       'remove_sequence',
       'remove_board_group',
@@ -82,8 +83,8 @@ export function effect(key: Name) {
   }
 }
 
-function schemaFor(schema: z.ZodType) {
-  const { $schema, ...json } = z.toJSONSchema(schema)
+function schemaFor(schema: z.ZodType, io: 'input' | 'output' = 'input') {
+  const { $schema, ...json } = z.toJSONSchema(schema, { io })
   return json
 }
 
@@ -109,7 +110,7 @@ function commandInput(name: Name, profile: Profile) {
 export function describeCommand(name: Name, profile: Profile = 'standard') {
   return {
     ...commandInput(name, profile),
-    resultSchema: schemaFor(resultSchema(name)),
+    resultSchema: schemaFor(resultSchema(name), 'output'),
     capabilities: effect(name)
   }
 }

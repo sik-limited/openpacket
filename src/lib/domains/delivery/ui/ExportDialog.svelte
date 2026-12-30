@@ -2,6 +2,7 @@
   import { m } from '#lib/paraglide/messages.js'
   import { getLocale } from '#lib/paraglide/runtime.js'
   import { api, downloadFile } from '../../../client'
+  import { exportFraction, retryRead, waitForPoll, type Progress } from '../export-job'
   import type { ExportTarget } from '../export-target'
   import type { Project } from '../../../types'
   import { onDestroy } from 'svelte'
@@ -11,11 +12,19 @@
     verification: { bytes: number; pageCount: number }
     budget?: { overBy: number; setting?: { scale: number } }
   }
-  type Exported = { fileId: string; actualFormat: string; report: Report & { issues: Issue[] } }
+  type Exported = {
+    fileId: string
+    expires: number
+    size: number
+    actualFormat: string
+    report: Report & { issues: Issue[] }
+  }
   type Job = {
     jobId: string
     status: 'queued' | 'running' | 'completed' | 'cancelled' | 'failed'
-    progress: { stage: string; completed: number; total: number }
+    progress: Progress
+    revision: number
+    startedAtRevision: number
     result?: Exported
     error?: { message: string; details?: unknown }
     stale?: boolean
@@ -89,7 +98,10 @@
       chosen.short
   )
   const invalidScale = $derived(scalable && !outputPages.every((card) => validExportSize(p, card, scale)))
-  let exportFile = $state<{ fileId: string; revision: number }>()
+  let exportFile = $state<{ fileId: string; revision: number; expires: number }>()
+  let expired = $state(false)
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined
+  let destroyed = false
   let company = $state(''),
     role = $state(''),
     posting = $state(''),
@@ -101,7 +113,7 @@
     filename = $state('')
   let issues = $state<Issue[]>([])
   let result = $state<Report>()
-  let job = $state<{ jobId: string; stage: string; completed: number; total: number }>()
+  let job = $state<Progress & { jobId: string }>()
   // One line per slide, however many checks it tripped.
   const flagged = $derived.by(() => {
     const bySlide = new Map<string, string[]>()
@@ -116,23 +128,25 @@
       messages
     }))
   })
-  const fraction = $derived.by(() => {
-    if (!job) return 0
-    const { stage, completed, total } = job
-    if (stage === 'rendering') return 0.04 + 0.86 * (total ? completed / total : 0)
-    return { assembling: 0.92, verifying: 0.95, preparing_file: 0.97, downloading: 0.99 }[stage] ?? 0.02
-  })
+  const fraction = $derived(job ? exportFraction(job, format === 'pdf' && !vector && limit != null) : 0)
   const stageLabel = $derived.by(() => {
     if (!job) return ''
     const { stage, completed, total } = job
     if (stage === 'rendering') return m.export_progress_rendering({ completed, total })
+    if (stage === 'adjusting') return m.export_adjusting({ attempt: completed })
     if (stage === 'assembling') return m.export_progress_assembling()
     if (stage === 'verifying') return m.export_progress_verifying()
     if (stage === 'preparing_file' || stage === 'downloading') return m.export_progress_preparing()
     return m.export_progress_starting()
   })
+  function release(fileId?: string) {
+    if (fileId) void api('release_file', { fileId }).catch(() => {})
+  }
   function reset() {
     error = ''
+    clearTimeout(expiryTimer)
+    expired = false
+    if (!saving && !saved) release(exportFile?.fileId)
     if (downloadUrl) URL.revokeObjectURL(downloadUrl)
     downloadUrl = ''
     result = undefined
@@ -140,26 +154,23 @@
     exportFile = undefined
     saved = false
   }
-  const controller = new AbortController()
+  let controller: AbortController | undefined
+  async function stopServer(projectId: string, jobId: string) {
+    try {
+      const state = await api<Job>('cancel_job', { projectId, jobId })
+      release(state.result?.fileId)
+    } catch {
+      // Local cancellation is authoritative even if the server is unreachable.
+    }
+  }
   function cancelJob() {
-    if (!job) return
-    void api('cancel_job', { projectId: p.id, jobId: job.jobId }).catch(() => {})
+    controller?.abort()
   }
   onDestroy(() => {
-    if (busy) cancelJob()
-    controller.abort()
+    destroyed = true
+    cancelJob()
     reset()
   })
-  const wait = (ms: number) =>
-    new Promise<void>((resolve) => {
-      const finish = () => {
-        clearTimeout(timer)
-        controller.signal.removeEventListener('abort', finish)
-        resolve()
-      }
-      const timer = setTimeout(finish, ms)
-      controller.signal.addEventListener('abort', finish, { once: true })
-    })
   async function generate() {
     if (busy || saving) return
     reset()
@@ -173,10 +184,16 @@
       return
     }
     const outputRevision = p.revision
+    const projectId = p.id
+    const selectedName = target.name
+    controller = new AbortController()
+    const { signal } = controller
+    let pendingId: string | undefined
+    let fileId: string | undefined
     busy = true
     job = undefined
     try {
-      let state = await api<Job>('start_job', {
+      const starting = api<Job>('start_job', {
         task: {
           name: 'export_portfolio',
           args: {
@@ -192,19 +209,34 @@
           }
         }
       })
-      // If the dialog closed during startup we still need the ID to cancel the server job.
-      job = { jobId: state.jobId, ...state.progress }
-      if (controller.signal.aborted) {
-        cancelJob()
-        return
-      }
+      // Keep the start request alive to learn which job to clean up, while
+      // allowing the user to cancel immediately even on a slow connection.
+      const stateReady = new Promise<Job>((resolve, reject) => {
+        const abort = () => reject(signal.reason)
+        signal.addEventListener('abort', abort, { once: true })
+        starting.then((created) => {
+          signal.removeEventListener('abort', abort)
+          if (signal.aborted) void stopServer(projectId, created.jobId)
+          else resolve(created)
+        }, reject)
+      })
+      let state = await stateReady
+      pendingId = state.jobId
+      signal.throwIfAborted()
+      if (state.startedAtRevision !== outputRevision || state.revision !== outputRevision)
+        throw Error(m.gallery_export_changed())
       while (state.status === 'queued' || state.status === 'running') {
-        await wait(200)
-        if (controller.signal.aborted) return
-        state = await api<Job>('get_job', { projectId: p.id, jobId: state.jobId }, false, controller.signal)
-        if (state.status === 'queued' || state.status === 'running')
-          job = { jobId: state.jobId, ...state.progress }
+        job = { jobId: state.jobId, ...state.progress }
+        await waitForPoll(200, signal)
+        const jobId = state.jobId
+        state = await retryRead(
+          (requestSignal) => api<Job>('get_job', { projectId, jobId }, false, requestSignal),
+          signal,
+          10000
+        )
+        signal.throwIfAborted()
       }
+      pendingId = undefined
       if (state.status === 'cancelled') {
         error = m.export_cancelled()
         return
@@ -215,15 +247,23 @@
       }
       if (state.stale || !state.result) throw Error(m.gallery_export_changed())
       const data = state.result
+      fileId = data.fileId
       job = { jobId: state.jobId, stage: 'downloading', completed: 1, total: 1 }
-      const file = await downloadFile(data.fileId, controller.signal)
-      if (controller.signal.aborted) return
+      const file = await retryRead(
+        (requestSignal) => downloadFile(data.fileId, requestSignal),
+        signal,
+        120000
+      )
+      signal.throwIfAborted()
+      if (file.size !== data.size) throw Error(m.app_render_file_check_failed())
       if (outputRevision !== p.revision) throw Error(m.gallery_export_changed())
       result = data.report
       issues = data.report.issues
-      exportFile = { fileId: data.fileId, revision: outputRevision }
       downloadUrl = URL.createObjectURL(file)
-      filename = target.name + '.' + data.actualFormat
+      exportFile = { fileId: data.fileId, revision: outputRevision, expires: data.expires }
+      fileId = undefined
+      expiryTimer = setTimeout(() => (expired = true), Math.max(0, data.expires - Date.now()))
+      filename = selectedName + '.' + data.actualFormat
       if (!issues.length && !result?.budget?.overBy) {
         const download = document.createElement('a')
         download.href = downloadUrl
@@ -231,7 +271,10 @@
         download.click()
       }
     } catch (e) {
-      if (controller.signal.aborted) return
+      if (signal.aborted) {
+        if (!destroyed) error = m.export_cancelled()
+        return
+      }
       if (
         e instanceof Error &&
         'status' in e &&
@@ -242,30 +285,46 @@
         issues = e.details
       error = e instanceof Error ? e.message : m.gallery_export_error()
     } finally {
+      if (pendingId) void stopServer(projectId, pendingId)
+      release(fileId)
+      controller = undefined
       busy = false
       job = undefined
     }
   }
   async function saveSubmission() {
-    if (exportFile?.revision !== p.revision || saving || saved) return
+    if (exportFile?.revision !== p.revision || saving || saved || expired) return
+    if (Date.now() >= exportFile.expires) {
+      expired = true
+      return
+    }
+    const { fileId } = exportFile
     saving = true
     error = ''
     saved = false
     try {
       await api('save_submission', {
         projectId: p.id,
-        fileId: exportFile.fileId,
+        fileId,
         company,
         role,
         posting,
-        _options: { requestId: exportFile.fileId }
+        _options: { requestId: fileId }
       })
       saved = true
+      clearTimeout(expiryTimer)
     } catch (e) {
-      error = e instanceof Error ? e.message : m.gallery_submission_error()
+      if (exportFile && Date.now() >= exportFile.expires) expired = true
+      else error = e instanceof Error ? e.message : m.gallery_submission_error()
     } finally {
+      if (saved || destroyed) release(fileId)
       saving = false
     }
+  }
+  function retrySmaller() {
+    if (chosen.value === 'web') asImage = true
+    imageQuality = 'web'
+    void generate()
   }
   const plurals = new Intl.PluralRules(getLocale())
   function slideCount(count: number) {
@@ -340,6 +399,7 @@
         oninput={reset}
         placeholder={m.gallery_megabytes()}
       />
+      <p class="helper">{vector ? m.export_vector_limit() : m.export_image_limit()}</p>
     </details>
   {/if}
   {#if invalidScale}<p role="alert">{m.app_export_scale_error()}</p>{/if}
@@ -353,6 +413,11 @@
         size: (result.budget.overBy / 1_000_000).toLocaleString(getLocale(), { maximumFractionDigits: 6 })
       })}
     </p>
+  {/if}
+  {#if result?.budget?.overBy && vector && (chosen.value !== 'web' || !resume)}
+    <button disabled={saving} onclick={retrySmaller}>
+      {chosen.value === 'web' ? m.export_retry_raster() : m.export_retry_web()}
+    </button>
   {/if}
   {#if flagged.length}
     <details class="issues" open={!result}>
@@ -375,13 +440,14 @@
       <div
         class="bar"
         role="progressbar"
+        aria-label={stageLabel || m.export_progress_starting()}
         aria-valuemin="0"
         aria-valuemax="100"
         aria-valuenow={Math.round(fraction * 100)}
       >
         <span style:transform="scaleX({fraction})"></span>
       </div>
-      <button type="button" class="cancel" disabled={!job} onclick={cancelJob}>{m.export_cancel()}</button>
+      <button type="button" class="cancel" onclick={cancelJob}>{m.export_cancel()}</button>
     </div>
   {:else if result && downloadUrl && exportFile?.revision === p.revision}
     <div class="row result">
@@ -400,7 +466,13 @@
     </div>
     {#if saved}
       <p role="status">{m.gallery_submission_saved()}</p>
+    {:else if expired}
+      <p role="status" class="helper">{m.export_expired()}</p>
+      <button disabled={saving} onclick={generate}>{m.export_regenerate()}</button>
     {:else}
+      <p class="helper">
+        {m.export_archive_until({ time: new Date(exportFile.expires).toLocaleTimeString(getLocale()) })}
+      </p>
       <details>
         <summary>{m.gallery_save_submission()}</summary>
         <div class="stack">
@@ -537,6 +609,11 @@
     background: #1d1d21;
     transform-origin: left;
     transition: transform 200ms ease-out;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .bar span {
+      transition: none;
+    }
   }
   .cancel {
     justify-self: end;

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { page as routePage } from '$app/state'
-  import { workspaceFromUrl, workspaceUrl } from '#lib/workspace-url.ts'
+  import { workspacePageUrl, workspaceUrl } from '#lib/workspace-url.ts'
   import { m } from '#lib/paraglide/messages.js'
   import { getLocale } from '#lib/paraglide/runtime.js'
   import { onMount, tick } from 'svelte'
@@ -17,7 +17,7 @@
   type SkillSummary = Pick<ScopedSkill, 'id' | 'name' | 'description' | 'scope'>
   const scopeLabels = { shared: m.gallery_skill_shared(), personal: m.gallery_skill_personal() }
   const scopes = ['shared', 'personal'] as const
-  const detailUrl = (id: string) => workspaceUrl('/skills?id=' + encodeURIComponent(id))
+  const detailUrl = (id: string) => workspacePageUrl('/skills?id=' + encodeURIComponent(id), routePage.url)
   let skills = $state.raw<SkillSummary[]>([])
   let skillId = $state<string | null>(null)
   let selected = $state.raw<ScopedSkill>()
@@ -85,7 +85,7 @@
 
   function backToList() {
     select()
-    if (skillId) void goto(workspaceUrl('/skills'), { replaceState: true })
+    if (skillId) void goto(workspacePageUrl('/skills', routePage.url), { replaceState: true })
     else void refresh()
   }
 
@@ -236,7 +236,7 @@
         </button>
       {/if}
     {:else}
-      <a class="btn icon" href={workspaceUrl("/", workspaceFromUrl(routePage.url))} aria-label={m.gallery_back_gallery()}><ChevronLeft size={20} /></a>
+      <a class="btn icon" href={workspacePageUrl('/', routePage.url)} aria-label={m.gallery_back_gallery()}><ChevronLeft size={20} /></a>
       <h1>{m.gallery_skills()}</h1>
       <div class="spacer"></div>
       <button bind:this={importButton} aria-haspopup="dialog" onclick={() => (showImport = true)}>

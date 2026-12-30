@@ -30,16 +30,17 @@ export const task = z.discriminatedUnion('name', [
 ])
 export const runtimeTools = {
   get_editor_context: defineCommand(
-    'Read the connected workspace, live editor tabs, current page, selected IDs and unsaved changes. Pass a copied slide ID as pageId alone to resolve its projectId and pageTitle in this workspace, even without an open tab. Pass projectId and sinceRevision to see what changed. Read fresh source before editing. Preserve user changes and never retry a stale patch by only changing the revision.',
+    'Read the connected workspace, live editor tabs, current page, selected IDs and unsaved changes. Pass a copied slide ID as pageId alone to resolve its projectId and pageTitle in this workspace, even without an open tab. Pass projectId and sinceRevision to see what changed. Use brief for the intended slide. Apply authoringMemory before creating or editing. Read fresh source before editing. Preserve user changes and never retry a stale patch by only changing the revision.',
     {
       projectId: id.optional(),
+      brief: z.string().trim().min(1).max(2000).optional(),
       pageId: id.optional(),
       tabId: tabId.optional(),
       sinceRevision: z.int().positive().optional()
     }
   ),
   start_job: defineCommand(
-    'Start an export, summary, search or job match in the background. Poll get_job with the returned projectId and jobId.',
+    'Start an export, summary, search or job match in the background. For exports revision is the requested version, and startedAtRevision is the current version when queued. Poll get_job with the returned projectId and jobId.',
     { task },
     true
   ),

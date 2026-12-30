@@ -40,7 +40,7 @@ export function freezeSubmission(db: DatabaseSync, input: SubmissionInput) {
   if (snapshot === undefined) throw Error(m.app_submission_group_missing())
   const id = randomUUID(),
     created = Date.now(),
-    bytes = Buffer.from(input.bytes),
+    bytes = input.bytes,
     sha256 = digest(bytes)
   db.prepare('INSERT INTO submissions VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(
     id,

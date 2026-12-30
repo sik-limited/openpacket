@@ -1,3 +1,4 @@
+import { recall } from '../domains/memory/recall'
 import { workspaceLocal, currentWorkspace } from '../workspace.ts'
 import type { z } from 'zod'
 import type { Profile } from '../../tools'
@@ -90,7 +91,7 @@ function projectForPage(pageId: string, permitted?: Set<string>) {
   return matches[0]
 }
 
-export function editorContext(profile: Profile, { projectId, pageId, tabId, sinceRevision }: ContextArgs) {
+export function editorContext(profile: Profile, { projectId, pageId, tabId, sinceRevision, brief }: ContextArgs, withMemory = true) {
   const permitted = allowedProjects(profile)
   if (pageId && !projectId) projectId = projectForPage(pageId, permitted)
   const editors = openEditors(projectId).filter(
@@ -112,6 +113,9 @@ export function editorContext(profile: Profile, { projectId, pageId, tabId, sinc
     projectId: target,
     pageId: page?.id,
     pageTitle: page?.title,
+    authoringMemory: withMemory
+      ? recall(project, pageId ?? (editors.length === 1 && !brief ? editors[0].pageId : undefined), brief)
+      : undefined,
     revision: project.revision,
     type: project.type,
     activeGroupId: project.activeGroupId ?? null,

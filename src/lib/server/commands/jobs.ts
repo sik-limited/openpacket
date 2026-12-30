@@ -6,6 +6,7 @@ import { readProject } from '../db'
 import { withOperation } from '../operation'
 import { checkProjects } from './access'
 import { OperationError } from './errors'
+import { discardTransfer } from './disk-transfers'
 import { editorContext } from './live'
 
 type Status = 'queued' | 'running' | 'completed' | 'cancelled' | 'failed'
@@ -13,6 +14,7 @@ type Job = {
   jobId: string
   projectId: string
   revision: number
+  startedAtRevision: number
   name: Task['name']
   status: Status
   progress: { stage: string; completed: number; total: number }
@@ -24,9 +26,24 @@ type Entry = { job: Job; controller: AbortController; profile: Profile }
 const jobs = workspaceLocal(() => new Map<string, Entry>())
 const ttl = 600_000
 
-function snapshot({ job }: Entry) {
-  if (job.status === 'completed' && job.revision !== readProject(job.projectId).revision)
-    return { ...job, result: undefined, stale: true }
+function releaseResult(entry: Entry, result: unknown) {
+  if (
+    entry.job.name === 'export_portfolio' &&
+    result &&
+    typeof result === 'object' &&
+    'fileId' in result &&
+    typeof result.fileId === 'string'
+  )
+    discardTransfer(result.fileId, entry.profile)
+}
+
+function snapshot(entry: Entry) {
+  const { job } = entry
+  if (job.status === 'completed' && job.startedAtRevision !== readProject(job.projectId).revision) {
+    releaseResult(entry, job.result)
+    job.result = undefined
+    return { ...job, stale: true }
+  }
   return { ...job }
 }
 
@@ -41,6 +58,7 @@ async function run(entry: Entry, execute: () => Promise<unknown>) {
     }
     progress('starting', 0, 1)
     const result = await withOperation({ signal, progress }, execute)
+    if (signal.aborted) releaseResult(entry, result)
     signal.throwIfAborted()
     job.result = result
     job.status = 'completed'
@@ -73,7 +91,8 @@ export function runRuntime(cmd: RuntimeCommand, profile: Profile, execute: (task
     const job: Job = {
       jobId: randomUUID(),
       projectId,
-      revision,
+      revision: task.name === 'export_portfolio' ? task.args.revision : revision,
+      startedAtRevision: revision,
       name: task.name,
       status: 'queued',
       progress: { stage: 'queued', completed: 0, total: 1 }

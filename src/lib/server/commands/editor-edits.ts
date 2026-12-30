@@ -1,9 +1,10 @@
+import { learnFromEdit } from '../domains/memory/learning'
 import { pageSizeOf, sameSize } from '../../page-format'
 import { resolveSize } from '../../commands/page-size'
 import { m } from '#lib/paraglide/messages.js'
 import { historyTarget } from '../domains/history/undo'
 import { deletePages } from '../domains/library/delete-page'
-import { detachGroupPage, transferGroupPage } from '../../domains/board/model/group-transfer'
+import { detachGroupPage, placeInGroup, transferGroupPage } from '../../domains/board/model/group-transfer'
 import {
   sequenceState,
   setSequenceOrder,
@@ -63,7 +64,7 @@ function proposalDependencies(): ProposalCommandsDependencies {
       applyPageDocumentOperations(createPageSource(slide), operations).document
   }
 }
-export function applyEdit(cmd: EditorEdit): { project: Project; extras?: Record<string, unknown> } {
+export function applyEdit(cmd: EditorEdit, editor = false): { project: Project; extras?: Record<string, unknown> } {
   if (cmd.name === 'create_project') {
     const { title, type, pageSize } = cmd.args
     return { project: create(title, { type, pageSize: pageSize && resolveSize(pageSize) }) }
@@ -216,6 +217,7 @@ export function applyEdit(cmd: EditorEdit): { project: Project; extras?: Record<
         const size = resolveSize(a.pageSize)
         if (!sameSize(size, pageSizeOf(p))) p.pages.at(-1)!.pageSize = size
       }
+      placeInGroup(p, p.pages.at(-1)!, before)
       const rules = p.activeGroupId
         ? p.slideGroups.find((group) => group.id === p.activeGroupId)?.rules
         : p.defaultRules
@@ -236,8 +238,10 @@ export function applyEdit(cmd: EditorEdit): { project: Project; extras?: Record<
         : old
       const s = { title: a.title ?? old.title, notes: a.notes ?? old.notes, html, css, js }
       if (JSON.stringify(old) === JSON.stringify(s)) return { project: p }
+      const before = c.version
       c.title = s.title
       c.version = store(p.id, c.id, s)
+      if (editor) learnFromEdit(db(), p.id, cmd.args, before, c.version)
       label = m.app_history_edited_slide({ title: c.title })
       break
     }

@@ -40,11 +40,38 @@ function requireCommand(name: string, profile: Profile): Name {
   return name
 }
 
-function selectFields(result: unknown, fields?: string[]): unknown {
+// Compile paths once, even for thousands of slides. An explicit parent selects its whole subtree.
+type Selection = Map<string, Selection | true>
+
+function selectFields(result: unknown, fields?: string[]) {
   if (!fields) return result
-  if (Array.isArray(result)) return result.map((row) => selectFields(row, fields))
-  if (!result || typeof result !== 'object') return result
-  return Object.fromEntries(Object.entries(result).filter(([key]) => fields.includes(key)))
+  const root: Selection = new Map()
+  for (const path of fields) {
+    const parts = path.split('.')
+    let branch = root
+    for (const [index, key] of parts.entries()) {
+      const child = branch.get(key)
+      if (child === true) break
+      if (index === parts.length - 1) branch.set(key, true)
+      else {
+        const next: Selection = child ?? new Map()
+        branch.set(key, next)
+        branch = next
+      }
+    }
+  }
+  function project(value: unknown, selection: Selection): unknown {
+    if (Array.isArray(value)) return value.map((row) => project(row, selection))
+    if (!value || typeof value !== 'object') return undefined
+    const output: Record<string, unknown> = {}
+    for (const [key, child] of selection) {
+      if (!Object.hasOwn(value, key)) continue
+      const field = (value as Record<string, unknown>)[key]
+      output[key] = child === true ? field : project(field, child)
+    }
+    return output
+  }
+  return project(result, root)
 }
 
 function controls(...sources: z.infer<typeof options>[]) {
@@ -81,12 +108,14 @@ export async function execute(
     input.name === 'read_portfolio' || input.name === 'change_portfolio' ? input.name : undefined
   const call = wrapper ? discovery[wrapper].schema.parse(input.args) : input
   const name = requireCommand(call.name, profile)
+  if (name === 'update_authoring_memory' && caller.source !== 'editor')
+    throw new OperationError(403, 'Only the editor can change memory. Use Project settings → Memory.')
   const tool = tools[name]
   if (wrapper && discovery[wrapper].mutate !== tool.mutate)
     throw new OperationError(400, 'Command effect does not match the selected tool')
   const { _options, ...values } = call.args ?? {}
   const args = tool.schema.parse(values)
-  const control = controls(input, call, options.parse(_options ?? {}))
+  const control = controls(input, call, options.parse(_options === undefined ? {} : _options))
   const capabilities = effect(name)
   if (control.requestId && !capabilities.requestId)
     throw new OperationError(400, 'This command does not support request IDs')
@@ -101,7 +130,7 @@ export async function execute(
   let result: unknown
   if (Object.hasOwn(editorTools, name)) {
     try {
-      result = run(cmd as EditorCommand, profile, control.requestId, caller)
+      result = run(cmd as EditorCommand, profile, control.requestId, caller, control.fields)
     } catch (error) {
       if (
         error instanceof OperationError &&
@@ -114,7 +143,7 @@ export async function execute(
           const { changes, lastChange } = editorContext(profile, {
             projectId: args.projectId,
             sinceRevision: args.expectedRevision
-          })
+          }, false)
           error.details = {
             ...(error.details as object),
             changes,

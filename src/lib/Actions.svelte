@@ -39,6 +39,13 @@
   } = $props()
   // Existing history entries keep the language they were saved in.
   const manualSaveLabels = new Set<string>(locales.map((locale) => m.app_history_manual_save({}, { locale })))
+  function origin(item: History) {
+    if (item.command === 'apply_change_proposal') return m.history_proposal()
+    if (item.source === 'editor') return m.history_editor()
+    if (item.source === 'unknown') return m.history_unknown()
+    if (item.source === 'api') return 'API'
+    return m.history_agent() + ' · ' + (item.source === 'webmcp' ? 'WebMCP' : item.source.toUpperCase())
+  }
   const headings: Record<string, string> = {
     groups: m.gallery_groups(),
     history: m.gallery_history(),
@@ -462,7 +469,7 @@
               {#if item.label && !manualSaveLabels.has(item.label)}
                 · {item.label}
               {/if}
-              <p class="helper">v{item.revision} · {new Date(item.at).toLocaleString(getLocale())}</p>
+              <p class="helper">{origin(item)} · v{item.revision} · {new Date(item.at).toLocaleString(getLocale())}</p>
             </div>
             {#if item.revision === p.revision}<span class="muted">{m.gallery_current()}</span>{:else}<button
                 disabled={busy}

@@ -90,12 +90,13 @@ async function encode({
       opaque = false
       break
     }
+  bitmap.close()
   const blob = await canvas.convertToBlob(opaque ? { type: 'image/jpeg', quality } : { type: 'image/png' })
   const bytes = new Uint8Array(await blob.arrayBuffer())
   let binary = ''
   for (let i = 0; i < bytes.length; i += 0x8000)
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  return { mime: blob.type, base64: btoa(binary), width: bitmap.width, height: bitmap.height }
+  return { mime: blob.type, base64: btoa(binary) }
 }
 
 function imageSize(bytes: Uint8Array, mime: string) {
@@ -191,6 +192,8 @@ export async function optimizeImages(
           return { mime, bytes }
         })
         .catch(() => undefined)
+      // Bound retained resized assets on decks with many distinct photos.
+      if (cache.size >= 32) cache.delete(cache.keys().next().value!)
       cache.set(key, pending)
     }
     const optimized = await pending

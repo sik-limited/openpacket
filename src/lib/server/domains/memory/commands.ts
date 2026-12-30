@@ -1,3 +1,5 @@
+import { transaction } from '../../transaction'
+import { loadMemory, memoryView, updateMemory } from './learning'
 import { m } from '#lib/paraglide/messages.js'
 import type { MemoryCommand } from '../../../commands/memory'
 import { publicEvidence } from '../../../domains/knowledge/evidence'
@@ -9,11 +11,20 @@ import { publicSummary } from '../knowledge/public-summary'
 import { readRevision } from '../knowledge/revision-read'
 
 export async function executeMemory(cmd: MemoryCommand) {
+  if (cmd.name === 'update_authoring_memory') {
+    const {projectId, expectedRevision, expectedMemoryVersion, change} = cmd.args
+    return transaction(db(), () => {
+      const {project} = readRevision(projectId, undefined, expectedRevision)
+      return updateMemory(db(), project, expectedMemoryVersion, change)
+    })
+  }
   if (cmd.name === 'search_memory')
     return searchMemory(cmd.args.projectId, cmd.args.query, cmd.args.limit, cmd.args)
   const snapshot = readRevision(cmd.args.projectId, 'atRevision' in cmd.args ? cmd.args.atRevision : undefined)
   const p = snapshot.project
   switch (cmd.name) {
+    case 'get_authoring_memory':
+      return memoryView(p, loadMemory(db(), p.id))
     case 'get_page_context': {
       const result = pageContext(p, cmd.args.pageId, cmd.args.scope ?? 'public', snapshot.current)
       snapshot.assertCurrent()

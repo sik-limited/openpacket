@@ -26,7 +26,8 @@ function secret() {
   if (key.length !== 32) throw Error(m.app_export_proof_key())
   return key
 }
-function signature(input: ExportProofInput) {
+export type ExportMetadata = Omit<ExportProofInput, 'bytes'>
+function signature(input: ExportMetadata, sha256: string) {
   return createHmac('sha256', secret())
     .update(
       JSON.stringify([
@@ -36,15 +37,21 @@ function signature(input: ExportProofInput) {
         input.format,
         input.pageIds,
         ...(input.compositionId ? [input.compositionId] : []),
-        createHash('sha256').update(input.bytes).digest('hex')
+        sha256
       ])
     )
     .digest()
 }
+export function signExportDigest(input: ExportMetadata, sha256: string) {
+  return signature(input, sha256).toString('hex')
+}
+function signatureForBytes(input: ExportProofInput) {
+  return signature(input, createHash('sha256').update(input.bytes).digest('hex'))
+}
 export function signExport(input: ExportProofInput) {
-  return signature(input).toString('hex')
+  return signatureForBytes(input).toString('hex')
 }
 export function verifyExport(input: ExportProofInput, proof: string) {
   if (!/^[a-f0-9]{64}$/.test(proof)) return false
-  return timingSafeEqual(signature(input), Buffer.from(proof, 'hex'))
+  return timingSafeEqual(signatureForBytes(input), Buffer.from(proof, 'hex'))
 }

@@ -142,6 +142,29 @@ export function transferGroupPage(p: Project, { pageId, targetGroupId, index }: 
   }
 }
 
+/** Puts a slide added to a hand-placed group at the end of its neighbour's row, not the board origin. */
+export function placeInGroup(p: Project, added: Card, before: string[]) {
+  if (!p.activeGroupId || !before.length) return
+  const index = p.order.indexOf(added.id)
+  const cards = new Map(p.pages.map((c) => [c.id, c]))
+  const neighbour = cards.get(before[Math.max(0, index - 1)])
+  if (!neighbour || !(neighbour.pinned || neighbour.locked)) return
+  const row = before.map((id) => cards.get(id)!).filter((c) => c && Math.abs(c.y - neighbour.y) < 4)
+  const size = artboardSize(p, added)
+  const y = neighbour.y
+  let x = Math.max(...row.map((c) => c.x + artboardSize(p, c).width)) + 72
+  for (;;) {
+    const obstacle = p.pages.find((c) => {
+      if (c === added) return false
+      const { width, height } = artboardSize(p, c)
+      return x < c.x + width + 8 && x + size.width + 8 > c.x && y < c.y + height + 8 && y + size.height + 8 > c.y
+    })
+    if (!obstacle) break
+    x = obstacle.x + artboardSize(p, obstacle).width + 72
+  }
+  if (Math.max(Math.abs(x), Math.abs(y)) <= 1e6) Object.assign(added, { x, y, pinned: true })
+}
+
 function laneExtent(project: FormatContext, vertical: boolean, card?: Card) {
   const size = artboardSize(project, card)
   return vertical ? Math.ceil(size.height) + 30 : size.width

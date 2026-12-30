@@ -20,18 +20,19 @@ import { resolveActivePresentation } from '../domains/sequences/presentation'
 import { db, source } from './db'
 import { hydrateVersionAssets } from './domains/library/hydrate-assets'
 import { preflight, type ExportIssue } from './domains/delivery/preflight'
-import { verifyFile } from './domains/delivery/verify-file'
-import { fitPdfBatched, type PdfSetting } from './domains/delivery/fit-pdf'
+import { RenderSlots } from './domains/delivery/render-slots'
+import { writeImageArchive } from './domains/delivery/image-archive'
+import { validImage, verifyFile } from './domains/delivery/verify-file'
+import { fitPdfBatched, pdfSettings, type PdfSetting } from './domains/delivery/fit-pdf'
 import { dedupePdf } from './domains/delivery/dedupe-pdf'
 import { optimizeImages, type ImageCache, type ImageOptions } from './domains/delivery/optimize-images'
 
 let browser: Promise<Browser> | undefined
 // Three renders at once measured fastest on an 8-core machine; four and six only added contention.
 const LIMIT = 3
-// pdf-lib yields to the event loop every 50 to 100 objects by default, which makes a 6 MB PDF
-// load 1.4× and save 2.5× slower for the same bytes.
+// Parse one slide at a time and yield periodically when saving the full document.
 const fastLoad = { parseSpeed: Infinity }
-const fastSave = { objectsPerTick: Infinity }
+const fastSave = { objectsPerTick: 250 }
 const assetOrigin = 'http://render.invalid'
 type LaneState = { root: string; slide: string; assets: Map<string, { mime: string; bytes: Uint8Array }> }
 const laneState = new WeakMap<Page, LaneState>()
@@ -109,8 +110,7 @@ function discard(b: Browser) {
   void b.close().catch(() => {})
 }
 let timer: ReturnType<typeof setTimeout>
-let busy = 0
-const waiters: (() => void)[] = []
+const slots = new RenderSlots(LIMIT)
 /** Width and height from a JPEG's frame header. */
 function jpegSize(bytes: Uint8Array) {
   for (let i = 2; i + 9 < bytes.length;) {
@@ -182,6 +182,7 @@ async function render(
     scale,
     quality = 96,
     inspect = false,
+    verifyCapture = false,
     content,
     also = [],
     pool,
@@ -191,6 +192,7 @@ async function render(
     scale: number
     quality?: number
     inspect?: boolean
+    verifyCapture?: boolean
     content?: Slide
     /** More JPEG settings to capture from the same loaded slide; undefined where it could not. */
     also?: PdfSetting[]
@@ -201,8 +203,7 @@ async function render(
 ) {
   const signal = operationSignal()
   signal?.throwIfAborted()
-  while (busy >= LIMIT) await new Promise<void>((resolve) => waiters.push(resolve))
-  busy++
+  await slots.acquire(!inspect, signal)
   clearTimeout(timer)
   try {
     signal?.throwIfAborted()
@@ -354,6 +355,43 @@ async function render(
                 ? imageLabel
                 : src.slice(0, 120) || imageLabel
             })
+          if (inspect) {
+            // A CSS image does not appear in document.images. Decode each visible URL
+            // once, including generated content, without echoing data URLs in reports.
+            const sources = new Set<string>()
+            const collect = (style: CSSStyleDeclaration) => {
+              for (const value of [style.backgroundImage, style.maskImage, style.borderImageSource]) {
+                if (!value || value === 'none') continue
+                for (const match of value.matchAll(/url\("([^"]+)"\)/g)) {
+                  if (!match[1].startsWith('#') && !match[1].startsWith(location.href + '#'))
+                    sources.add(match[1])
+                }
+              }
+            }
+            for (const el of document.querySelectorAll('*')) {
+              if (!el.getClientRects().length) continue
+              const style = getComputedStyle(el)
+              if (style.visibility === 'hidden' || style.opacity === '0') continue
+              collect(style)
+              for (const pseudo of ['::before', '::after']) {
+                const generated = getComputedStyle(el, pseudo)
+                if (generated.content !== 'none' && generated.display !== 'none') collect(generated)
+              }
+            }
+            const urls = sources.values()
+            const decode = async () => {
+              for (const url of urls) {
+                const probe = new Image()
+                probe.src = url
+                try {
+                  await probe.decode()
+                } catch {
+                  if (!missingImages.includes(imageLabel)) missingImages.push(imageLabel)
+                }
+              }
+            }
+            await Promise.all(Array.from({ length: Math.min(4, sources.size) }, decode))
+          }
           const missingFonts = [...document.fonts]
             .filter((font) => font.status === 'error')
             .map((font) => font.family)
@@ -459,6 +497,26 @@ async function render(
               quality: type === 'jpeg' ? quality : undefined,
               timeout: 10000
             })
+      if (verifyCapture && type !== 'pdf') {
+        if (!validImage(bytes, type === 'png' ? 'png' : 'jpg')) throw Error(m.app_export_image_format())
+        // Use the existing renderer and a binary route instead of a second
+        // browser or a base64 copy. Decode in the trusted parent document.
+        const url = assetOrigin + '/capture'
+        await page.route(url, (route) => route.fulfill({ body: bytes, contentType: 'image/' + type }), {
+          times: 1
+        })
+        const size = await page.evaluate(async (url) => {
+          const bitmap = await createImageBitmap(await (await fetch(url)).blob())
+          const size = { width: bitmap.width, height: bitmap.height }
+          bitmap.close()
+          return size
+        }, url)
+        if (
+          Math.abs(size.width - viewport.width * scale) > 1 ||
+          Math.abs(size.height - viewport.height * scale) > 1
+        )
+          throw Error(m.app_export_image_format())
+      }
       const extras = await captureMore(page, slide, viewport, scale, type === 'jpeg' && lane ? also : [])
       if (current && !page.isClosed() && !settled) {
         await page.evaluate(() => document.body.replaceChildren())
@@ -490,9 +548,8 @@ async function render(
       else if ((!retained || lane) && !(await settles(ctx.close(), 10000))) discard(b)
     }
   } finally {
-    busy--
-    waiters.shift()?.()
-    if (!busy)
+    slots.release()
+    if (slots.idle)
       timer = setTimeout(() => {
         const b = browser
         browser = undefined
@@ -584,25 +641,39 @@ export class ExportFailure extends Error {
     super(message)
   }
 }
-/** Run tasks with bounded concurrency while keeping results in input order. */
-async function ordered<T>(count: number, limit: number, task: (i: number) => Promise<T>) {
-  const results: T[] = new Array(count)
+// Rendering is parallel, consumption is ordered. Workers wait for their turn
+// before taking another slide, so a slow first slide cannot buffer the deck.
+async function ordered<T>(
+  count: number,
+  limit: number,
+  renderOne: (i: number) => Promise<T>,
+  consume: (i: number, page: T) => Promise<void>
+) {
   let next = 0,
     failed = false
+  let tail = Promise.resolve()
   const worker = async () => {
-    // Stop handing out pages after the first failure instead of rendering the rest for nothing.
     while (next < count && !failed) {
       const i = next++
+      const previous = tail
+      const page = renderOne(i)
+      // Install both handlers immediately even when a later slide fails first.
+      tail = Promise.all([previous, page]).then(([, value]) => consume(i, value))
       try {
-        results[i] = await task(i)
-      } catch (e) {
+        await tail
+      } catch (error) {
         failed = true
-        throw e
+        throw error
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(limit, count) }, worker))
-  return results
+  const workers = Array.from({ length: Math.min(limit, count) }, worker)
+  try {
+    await Promise.all(workers)
+  } finally {
+    // Never close a file while a preceding write is still in flight.
+    await Promise.allSettled(workers)
+  }
 }
 export async function output(
   project: Project,
@@ -613,79 +684,98 @@ export async function output(
     sizeLimit,
     vector = false,
     quality = 96,
-    images
-  }: { scale?: number; sizeLimit?: number; vector?: boolean; quality?: number; images?: ImageOptions }
+    images,
+    path
+  }: {
+    path: string
+    scale?: number
+    sizeLimit?: number
+    vector?: boolean
+    quality?: number
+    images?: ImageOptions
+  }
 ) {
   if (!cards.length) throw Error(m.app_render_no_pages())
   const pageIds = cards.map((card) => card.id)
   const textPdf = format === 'pdf' && (project.type === 'resume' || vector)
   if (!textPdf && cards.some((card) => !validExportSize(project, card, scale)))
     throw Error(m.app_export_scale_error())
-  // One encode per image and target size for the whole export, however many slides share it.
+  // Reuse resized assets within this export.
   const imageWork = images ? { options: images, cache: new Map() as ImageCache } : undefined
   // Issues are kept per page so parallel renders still report them in slide order.
   let pageIssues: ExportIssue[][] = []
   const collected = () => pageIssues.flat()
   // Three matches the renderer's own browser-context limit.
   const concurrency = LIMIT
+  let attempt = 0
+  const adjustments = Math.ceil(pdfSettings(scale, quality).filter((s) => s.scale !== scale).length / 2)
   async function captureAll(
     type: 'jpeg' | 'png' | 'pdf',
     setting: PdfSetting,
-    onPage?: (i: number, bytes: Uint8Array) => void,
+    onPage: (i: number, shots: Uint8Array[]) => Promise<void>,
     also: PdfSetting[] = []
   ) {
     pageIssues = cards.map(() => [])
     let done = 0
-    progress('rendering', 0, cards.length)
+    if (attempt) progress('adjusting', attempt, adjustments)
+    else progress('rendering', 0, cards.length)
     const pool: ExportPool = { idle: [], closed: false }
-    const rendering = ordered(cards.length, concurrency, async (i) => {
-      let result: Awaited<ReturnType<typeof render>>
-      try {
-        result = await render(project, cards[i], {
-          type,
-          ...setting,
-          inspect: true,
-          pool,
-          also,
-          images: type === 'pdf' ? imageWork : undefined
-        })
-      } catch (e) {
-        operationSignal()?.throwIfAborted()
-        const issue: ExportIssue = {
-          pageId: pageIds[i],
-          severity: 'error',
-          code: e instanceof Error && /timeout|timed out|closed/i.test(e.message) ? 'timeout' : 'render',
-          message: e instanceof Error ? e.message : m.app_render_error()
+    const rendering = ordered(
+      cards.length,
+      concurrency,
+      async (i) => {
+        let result: Awaited<ReturnType<typeof render>>
+        try {
+          result = await render(project, cards[i], {
+            type,
+            ...setting,
+            inspect: true,
+            verifyCapture: format !== 'pdf',
+            pool,
+            also,
+            images: type === 'pdf' ? imageWork : undefined
+          })
+        } catch (e) {
+          operationSignal()?.throwIfAborted()
+          const issue: ExportIssue = {
+            pageId: pageIds[i],
+            severity: 'error',
+            code: e instanceof Error && /timeout|timed out|closed/i.test(e.message) ? 'timeout' : 'render',
+            message: e instanceof Error ? e.message : m.app_render_error()
+          }
+          throw new ExportFailure(m.app_render_page_failed(), [...collected(), issue])
         }
-        throw new ExportFailure(m.app_render_page_failed(), [...collected(), issue])
+        const report = preflight([{ id: pageIds[i], ...result.observations }])
+        pageIssues[i] = report.issues
+        if (report.blocked) throw new ExportFailure(m.app_render_preflight_failed(), collected())
+        // A slide that could not be rescaled in place is loaded again for each missing setting.
+        const shots: Uint8Array[] = [result.bytes]
+        for (const [k, setting] of also.entries())
+          shots.push(
+            result.extras[k] ??
+              (await render(project, cards[i], { type, ...setting, inspect: true })
+                .then((again) => again.bytes)
+                .catch((e) => {
+                  operationSignal()?.throwIfAborted()
+                  throw new ExportFailure(m.app_render_page_failed(), [
+                    ...collected(),
+                    {
+                      pageId: pageIds[i],
+                      severity: 'error',
+                      code: 'render',
+                      message: e instanceof Error ? e.message : m.app_render_error()
+                    }
+                  ])
+                }))
+          )
+        if (!attempt) progress('rendering', ++done, cards.length)
+        return shots
+      },
+      async (i, shots) => {
+        operationSignal()?.throwIfAborted()
+        await onPage(i, shots)
       }
-      const report = preflight([{ id: pageIds[i], ...result.observations }])
-      pageIssues[i] = report.issues
-      if (report.blocked) throw new ExportFailure(m.app_render_preflight_failed(), collected())
-      // A slide that could not be rescaled in place is loaded again for each missing setting.
-      const shots: Uint8Array[] = [result.bytes]
-      for (const [k, setting] of also.entries())
-        shots.push(
-          result.extras[k] ??
-            (await render(project, cards[i], { type, ...setting, inspect: true })
-              .then((again) => again.bytes)
-              .catch((e) => {
-                operationSignal()?.throwIfAborted()
-                throw new ExportFailure(m.app_render_page_failed(), [
-                  ...collected(),
-                  {
-                    pageId: pageIds[i],
-                    severity: 'error',
-                    code: 'render',
-                    message: e instanceof Error ? e.message : m.app_render_error()
-                  }
-                ])
-              }))
-        )
-      progress('rendering', ++done, cards.length)
-      onPage?.(i, result.bytes)
-      return shots
-    })
+    )
     try {
       return await rendering
     } finally {
@@ -693,7 +783,7 @@ export async function output(
       await Promise.all(pool.idle.splice(0).map(closeLane))
     }
   }
-  let bytes: Uint8Array, ext: string, mime: string
+  let bytes: Uint8Array | undefined, ext: string, mime: string
   let budget: { size: number; limit: number; overBy: number; fits: boolean; setting?: PdfSetting } | undefined
   if (textPdf) {
     const { PDFDocument } = await import('pdf-lib')
@@ -705,26 +795,8 @@ export async function output(
       page.setSize(dimensions.width, dimensions.height)
       combined.addPage(page)
     }
-    // Add pages in slide order while later slides are still rendering, instead of parsing all
-    // of them after the last render.
-    const ready = new Map<number, Uint8Array>()
-    let next = 0,
-      chain = Promise.resolve()
-    await captureAll('pdf', { scale: 1, quality: 96 }, (i, bytes) => {
-      ready.set(i, bytes)
-      chain = chain.then(async () => {
-        while (ready.has(next)) {
-          const page = ready.get(next)!
-          ready.delete(next)
-          await append(next, page)
-          next++
-        }
-      })
-      // A failed render rejects captureAll first; keep this chain from becoming an unhandled rejection.
-      chain.catch(() => {})
-    })
+    await captureAll('pdf', { scale: 1, quality: 96 }, (i, [page]) => append(i, page))
     progress('assembling', cards.length, cards.length)
-    await chain
     if (cards.length > 1) dedupePdf(combined)
     bytes = await combined.save(fastSave)
     if (sizeLimit !== undefined) {
@@ -735,21 +807,28 @@ export async function output(
     mime = 'application/pdf'
   } else if (format === 'pdf') {
     const { PDFDocument } = await import('pdf-lib')
-    const assemble = async (pages: Uint8Array[]) => {
-      const doc = await PDFDocument.create()
-      for (const [i, card] of cards.entries()) {
-        const img = await doc.embedJpg(new Uint8Array(pages[i]))
-        const { width, height } = pdfSize(project, card)
-        doc.addPage([width, height]).drawImage(img, { x: 0, y: 0, width, height })
-      }
-      return doc.save(fastSave)
-    }
-    // One pass loads every slide once and captures all the settings asked for.
     const generate = async (settings: PdfSetting[]) => {
-      const shots = await captureAll('jpeg', settings[0], undefined, settings.slice(1))
-      progress('assembling', cards.length, cards.length)
+      const docs = await Promise.all(settings.map(() => PDFDocument.create()))
+      await captureAll(
+        'jpeg',
+        settings[0],
+        async (i, shots) => {
+          const { width, height } = pdfSize(project, cards[i])
+          for (const [k, doc] of docs.entries()) {
+            const shot = shots[k]
+            const img = await doc.embedJpg(shot.byteOffset === 0 ? shot : new Uint8Array(shot))
+            doc.addPage([width, height]).drawImage(img, { x: 0, y: 0, width, height })
+          }
+        },
+        settings.slice(1)
+      )
+      if (sizeLimit === undefined) progress('assembling', cards.length, cards.length)
       const files: Uint8Array[] = []
-      for (const k of settings.keys()) files.push(await assemble(shots.map((page) => page[k])))
+      for (const doc of docs) {
+        operationSignal()?.throwIfAborted()
+        files.push(await doc.save(fastSave))
+      }
+      attempt++
       return files
     }
     if (sizeLimit !== undefined) {
@@ -761,21 +840,33 @@ export async function output(
     mime = 'application/pdf'
   } else {
     const type = format === 'png' ? 'png' : 'jpeg'
-    const images = (await captureAll(type, { scale, quality })).map(([image]) => image)
-    progress('assembling', cards.length, cards.length)
-    if (images.length === 1) {
-      bytes = images[0]
-      mime = 'image/' + type
-      ext = format
-    } else {
-      const { zipSync } = await import('fflate')
-      const files: Record<string, Uint8Array> = {}
-      images.forEach((image, i) => (files[String(i + 1).padStart(3, '0') + '.' + format] = image))
-      bytes = zipSync(files, { level: 0 })
-      mime = 'application/zip'
-      ext = 'zip'
+    if (cards.length > 1) {
+      const archive = await writeImageArchive(
+        path,
+        format,
+        cards.length,
+        async (append) => {
+          await captureAll(type, { scale, quality }, (i, [image]) => append(i, image))
+          progress('assembling', cards.length, cards.length)
+        },
+        operationSignal()
+      )
+      progress('verifying', cards.length, cards.length)
+      const verification = { bytes: archive.size, pageCount: cards.length, valid: true, issues: [] }
+      return {
+        archiveHash: archive.hash,
+        mime: 'application/zip',
+        ext: 'zip',
+        report: { issues: collected(), verification, pageIds }
+      }
     }
+    await captureAll(type, { scale, quality }, async (_, [image]) => {
+      bytes = image
+    })
+    mime = 'image/' + type
+    ext = format
   }
+  if (!bytes) throw Error(m.app_export_empty_file())
   progress('verifying', cards.length, cards.length)
   const verification = await verifyFile(bytes, format, pageIds)
   if (!verification.valid)

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { page as routePage } from '$app/state'
-  import { workspaceFromUrl, workspaceUrl } from '#lib/workspace-url.ts'
+  import { workspacePageUrl } from '#lib/workspace-url.ts'
   import { m } from '#lib/paraglide/messages.js'
   import { beforeNavigate, goto } from '$app/navigation'
   import { onMount, untrack, tick } from 'svelte'
@@ -905,7 +905,7 @@
 />
 <div class="workspace">
   <header class="row">
-    <a class="btn icon" href={workspaceUrl("/", workspaceFromUrl(routePage.url))} title={m.editor_gallery()} aria-label={m.editor_back_gallery()}>
+    <a class="btn icon" href={workspacePageUrl('/', routePage.url)} title={m.editor_gallery()} aria-label={m.editor_back_gallery()}>
       <ChevronLeft size={20} />
     </a>
     <button

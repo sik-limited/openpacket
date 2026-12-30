@@ -66,12 +66,16 @@ async function main() {
     url.hash = 'openpacket-pair=' + (await response.json()).ticket
     return { url: url.href, expiresInSeconds: 60 }
   }
-  if (action === 'list')
-    return execute('find_commands', {
-      query: name,
-      offset: Number(values.offset ?? 0),
-      limit: Number(values.limit ?? 100)
-    })
+  if (action === 'list') {
+    const offset = Number(values.offset ?? 0)
+    const result = await execute('find_commands', { query: name, offset, limit: Number(values.limit ?? 100) })
+    while (values.limit === undefined && result.next !== undefined) {
+      const page = await execute('find_commands', { query: name, offset: result.next, limit: 100 })
+      result.commands.push(...page.commands)
+      result.next = page.next
+    }
+    return result
+  }
   if (!name) throw Error(help)
   if (action === 'describe') return execute('describe_command', { name })
   if (action === 'download') {

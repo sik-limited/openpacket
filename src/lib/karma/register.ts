@@ -1,113 +1,183 @@
-export type WebMcpInput = Record<string, unknown>
-export type WebMcpFailure = { ok: false; error: { code: string; message: string } & Record<string, unknown> }
+import { CommandError } from '../commands/response.ts'
+import type { descriptors, Mode } from '../tools.ts'
 
-export type WebMcpTool = {
-  /** 1–128 characters of [A-Za-z0-9_.-]. */
-  name: string
-  title?: string
-  description: string
-  /** JSON Schema object describing the input. */
-  inputSchema: Record<string, unknown>
-  annotations?: { readOnlyHint?: boolean; consequentialHint?: boolean }
-  /** Returns a JSON-serialisable result. Expected failures are returned as {@link WebMcpFailure}. */
-  execute: (input: WebMcpInput, context: { signal?: AbortSignal }) => unknown | Promise<unknown>
-}
-
-/** Error for expected tool failures; `execute` wrappers turn it into `{ ok: false, error }`. */
-export class WebMcpToolError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly details: Record<string, unknown> = {}
-  ) {
-    super(message)
-  }
-}
-
-const toolFailure = (
-  code: string,
-  message: string,
-  details: Record<string, unknown> = {}
-): WebMcpFailure => ({ ok: false, error: { code, message, ...details } })
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
-type ExecuteCallback = (input: unknown, context?: unknown) => Promise<unknown>
-type RegisteredDescriptor = Omit<WebMcpTool, 'execute'> & { execute: ExecuteCallback }
+type Tool = ReturnType<typeof descriptors>[number]
+type Execute = (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>
 type ModelContext = {
-  registerTool: (tool: RegisteredDescriptor, options?: { signal: AbortSignal }) => unknown
+  registerTool: (
+    tool: Pick<Tool, 'name' | 'description' | 'inputSchema'> & {
+      annotations: { readOnlyHint: boolean; consequentialHint: boolean; untrustedContentHint: boolean }
+      execute: (input: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>
+    },
+    options: { signal: AbortSignal }
+  ) => void | Promise<void>
+  waitForToolsUntil?: (ready: Promise<void>) => void
 }
 
-const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/
-const ACTIVE_KEY = Symbol.for('karma.webmcp.active-tools')
-
-function modelContextOf(owner: unknown): ModelContext | null {
-  if (!owner || typeof owner !== 'object' || !('modelContext' in owner)) return null
-  const context = owner.modelContext
-  return context &&
-    typeof context === 'object' &&
-    'registerTool' in context &&
-    typeof context.registerTool === 'function'
-    ? (context as ModelContext)
-    : null
+type Registration = {
+  mode: Mode
+  session: 'paired' | 'unpaired' | 'expired'
+  refresh: () => Promise<void>
+}
+type Outcome = 'ok' | 'failed' | 'cancelled'
+type Diagnostics = Pick<Registration, 'mode' | 'session'> & {
+  state: 'unsupported' | 'loading' | 'registering' | 'ready' | 'partial' | 'failed'
+  total: number
+  registered: number
+  failed: string[]
+  catalogMs?: number
+  registrationMs?: number
+  lastCall?: { name: string; durationMs: number; outcome: Outcome }
 }
 
-/** Registrations made by this page, shared across HMR module instances so a remount replaces instead of duplicating. */
-function activeTools(): Map<string, () => void> {
-  const scope = globalThis as { [ACTIVE_KEY]?: Map<string, () => void> }
-  return (scope[ACTIVE_KEY] ??= new Map())
-}
+const ACTIVE = Symbol.for('openpacket.webmcp.registration')
+const validName = /^[A-Za-z0-9_.-]{1,128}$/
+const elapsed = (start: number) => Math.round(performance.now() - start)
 
-async function run(tool: WebMcpTool, input: unknown, context: unknown): Promise<unknown> {
+async function run(execute: Execute, name: string, input: unknown, signal: AbortSignal, status: Diagnostics) {
+  const start = performance.now()
+  let outcome: Outcome = 'failed'
   try {
-    const signal =
-      isRecord(context) && typeof context.signal === 'object' && context.signal
-        ? (context.signal as AbortSignal)
-        : undefined
-    return await tool.execute(isRecord(input) ? input : {}, { signal })
+    signal.throwIfAborted()
+    if (!input || typeof input !== 'object' || Array.isArray(input))
+      return { ok: false, error: { code: 'invalid_request', message: 'Expected a JSON object.' } }
+    const result = await execute(name, input as Record<string, unknown>, signal)
+    signal.throwIfAborted()
+    outcome = 'ok'
+    return result
   } catch (error) {
-    if (error instanceof WebMcpToolError) return toolFailure(error.code, error.message, error.details)
-    return toolFailure(
-      'internal_error',
-      error instanceof Error ? error.message : 'The tool failed unexpectedly.'
-    )
+    // Expiry also tears down the old registration. Preserve the actionable error for its caller.
+    if (error instanceof CommandError && error.code === 'tab_session_expired')
+      return { ok: false, error: error.failure }
+    if (signal.aborted) {
+      outcome = 'cancelled'
+      return {
+        ok: false,
+        error: {
+          code: 'cancelled',
+          message: 'Call cancelled. Check the current state before retrying a change.'
+        }
+      }
+    }
+    if (error instanceof CommandError) return { ok: false, error: error.failure }
+    return { ok: false, error: { code: 'internal_error', message: 'The tool failed unexpectedly.' } }
+  } finally {
+    status.lastCall = { name, durationMs: elapsed(start), outcome }
   }
 }
 
-/** Registers the tools and returns a disposer. Safe to call anywhere: without WebMCP it is a no-op. */
-export function registerWebMcpTools(tools: WebMcpTool[]): () => void {
-  if (typeof document === 'undefined') return () => {}
-  const context = modelContextOf(document)
-  if (!context) return () => {}
-  const active = activeTools()
-  const disposers: Array<() => void> = []
-  for (const tool of tools) {
-    if (!TOOL_NAME.test(tool.name)) continue
-    // A previous mount that has not been torn down yet (HMR, `{#key}`) would make this a duplicate name.
-    active.get(tool.name)?.()
-    const { execute: _execute, ...descriptor } = tool
-    const controller = new AbortController()
+async function install(
+  context: ModelContext,
+  tools: Tool[],
+  signal: AbortSignal,
+  execute: Execute,
+  status: Diagnostics
+) {
+  const names = new Set<string>()
+  const registering = performance.now()
+  async function register(tool: Tool) {
+    const name = tool?.name
     try {
-      const registration = context.registerTool(
-        { ...descriptor, execute: (input, toolContext) => run(tool, input, toolContext) },
-        { signal: controller.signal }
+      if (typeof name !== 'string' || !validName.test(name) || names.has(name))
+        throw Error('Invalid or duplicate tool name')
+      names.add(name)
+      const { description, inputSchema, annotations } = tool
+      const consequentialHint =
+        name === 'change_portfolio' ||
+        ('destructiveHint' in annotations && annotations.destructiveHint === true)
+      await context.registerTool(
+        {
+          name,
+          description,
+          inputSchema,
+          annotations: {
+            readOnlyHint: annotations.readOnlyHint,
+            consequentialHint,
+            untrustedContentHint: true
+          },
+          execute: (input, opts) =>
+            run(execute, name, input, opts?.signal ? AbortSignal.any([signal, opts.signal]) : signal, status)
+        },
+        { signal }
       )
-      void Promise.resolve(registration).catch(() => controller.abort())
+      if (!signal.aborted) status.registered++
     } catch {
-      controller.abort()
-      continue
+      if (signal.aborted) return
+      const label = typeof name === 'string' && validName.test(name) ? name : '(invalid)'
+      status.failed.push(label)
+      console.warn('WebMCP registration failed for', label)
     }
-    const entry = () => {
-      if (active.get(tool.name) !== entry) return
-      active.delete(tool.name)
-      controller.abort()
+  }
+  await Promise.all(tools.map(register))
+  status.registrationMs = elapsed(registering)
+  status.state = !status.registered ? 'failed' : status.failed.length ? 'partial' : 'ready'
+}
+
+/** The layout owns one catalog per document, including across hot reloads. */
+export async function registerWebMcpTools(
+  lifetime: AbortSignal,
+  load: (signal: AbortSignal) => Promise<{ tools: Tool[] }>,
+  execute: Execute,
+  options?: Registration
+) {
+  if (typeof document === 'undefined' || lifetime.aborted) return
+  const owner = document as Document & {
+    [ACTIVE]?: AbortController
+    modelContext?: ModelContext
+    openPacketWebMcp?: { status: () => Diagnostics; refresh: () => Promise<void> }
+  }
+  owner[ACTIVE]?.abort()
+  const controller = (owner[ACTIVE] = new AbortController())
+  const signal = AbortSignal.any([lifetime, controller.signal])
+  const context = owner.modelContext
+  const status: Diagnostics = {
+    mode: options?.mode ?? 'direct',
+    session: options?.session ?? 'unpaired',
+    state: 'unsupported',
+    total: 0,
+    registered: 0,
+    failed: []
+  }
+  // Only expose a detached, bounded snapshot. Never retain arguments, responses or credentials.
+  owner.openPacketWebMcp = {
+    status: () => structuredClone(status),
+    refresh: async () => {
+      if (!signal.aborted) await options?.refresh()
     }
-    active.set(tool.name, entry)
-    disposers.push(entry)
   }
-  return () => {
-    for (const dispose of disposers.splice(0)) dispose()
+  signal.addEventListener(
+    'abort',
+    () => {
+      if (owner[ACTIVE] === controller) {
+        delete owner.openPacketWebMcp
+        delete owner[ACTIVE]
+      }
+    },
+    { once: true }
+  )
+  if (typeof context?.registerTool !== 'function') return
+
+  status.state = 'loading'
+  const start = performance.now()
+  const ready = load(signal)
+    .then(async ({ tools }) => {
+      if (signal.aborted) return
+      status.catalogMs = elapsed(start)
+      if (!Array.isArray(tools) || !tools.length) throw Error('Invalid WebMCP catalog')
+      status.state = 'registering'
+      status.total = tools.length
+      await install(context, tools, signal, execute, status)
+    })
+    .catch((error) => {
+      if (signal.aborted) return
+      status.state = 'failed'
+      status.catalogMs ??= elapsed(start)
+      throw error
+    })
+  try {
+    context.waitForToolsUntil?.(ready)
+  } catch {
+    console.warn('WebMCP readiness notification failed')
   }
+  await ready
 }

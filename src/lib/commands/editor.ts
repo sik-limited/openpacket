@@ -38,7 +38,7 @@ export const editorTools = {
     true
   ),
   get_project: tool(
-    'Read the current project or an earlier snapshot, including page IDs, layout, order and groups.',
+    'Read the current project or an earlier snapshot, including page IDs, layout, order and groups. For a slide index use _options.fields ["revision","pages.id","pages.title","pages.version"].',
     { ...read, atRevision: z.int().positive().optional() }
   ),
   review_recommendation: tool(
@@ -71,7 +71,7 @@ export const editorTools = {
     true
   ),
   rename_project: tool('Rename the project.', { ...write, title }, true),
-  get_page: tool('Read a slide source, optionally from a historical project revision.', {
+  get_page: tool('Read a slide source and current authoringMemory. Follow the user first, then relevant feedback and inferred patterns. Verify claims in examples. Historical reads return the source without current memory. Set outline for a paged outline or use _options.fields to request only needed fields.', {
     ...read,
     pageId: id,
     atRevision: z.int().positive().optional(),
@@ -79,7 +79,7 @@ export const editorTools = {
     offset: z.int().nonnegative().optional()
   }),
   add_page: tool(
-    'Add a page in the project format to the active group at a zero-based index (default: end of the active branch) with optional HTML, CSS, JS and wiki notes.',
+    'First read get_editor_context with brief and apply authoringMemory. Add a page in the project format to the active group at a zero-based index (default: end of the active branch) with optional HTML, CSS, JS and wiki notes.',
     {
       ...write,
       ...fields,
@@ -125,7 +125,7 @@ export const editorTools = {
     true
   ),
   patch_page: tool(
-    'Patch page metadata or content atomically. Read get_page first. Use unique selectors and preserve unrelated edits.',
+    'Apply authoringMemory from get_page before drafting. Patch page metadata or content atomically. Read get_page first. Use unique selectors and preserve unrelated edits.',
     {
       ...write,
       pageId: id,
